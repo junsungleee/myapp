@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import html
 import math
+from datetime import date
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -30,6 +31,7 @@ from core.compare import KINDS as COMPARE_KINDS
 from core.compare import TOTAL as COMPARE_TOTAL
 from core.duplicates import apply_exclusions, default_excluded, find_duplicate_groups
 from core.export import export_filename, to_excel_bytes
+from core.word_report import build_word_report, month_summary, report_filename, top_institutions
 from core.loader import LoadError, is_xlsx, load_daily_file
 from core.report import AMOUNT_COLS, ROW_INSTITUTION, ROW_TYPE, build_report, validate, visible_table
 
@@ -85,6 +87,7 @@ STATE_DEFAULTS = {
     "compare_year": None,  # ③ [연도 선택 비교]에서 고른 연도
     "trend_years": None,  # ③ 연도별 추이에서 색으로 볼 연도
     "trend_colors": {},  # ③ 연도 → 선 색 (선택을 바꿔도 남은 연도 색 유지)
+    "word_report": None,  # ③ [보고서 생성] 결과: (만든 조건, .docx 바이트)
 }
 
 
@@ -510,6 +513,9 @@ def render_compare_tab() -> None:
     st.divider()
     render_trend(data, year, month)
 
+    st.divider()
+    render_word_report(data, known, year, month)
+
 
 # 연도별 추이 선 색: 모든 쌍을 색각 이상 기준으로 검증해 통과한 5색 (빨강·파랑·청록·노랑·초록).
 # 6색 이상은 서로 구분이 안 되는 쌍이 생겨 최대 5개 연도만 색으로 보이고, 나머지는 회색 선.
@@ -529,27 +535,11 @@ def trend_color_map(chosen: list[int]) -> dict[int, str]:
     return cmap
 
 
-def render_trend(data: pd.DataFrame, year: int, month: int) -> None:
-    st.subheader("연도별 월 실적 추이")
-    totals = yearly_monthly_totals(data, year, month)
-    if not totals:
-        return
-    years = list(totals)
-    chosen_now = st.session_state.trend_years
-    if chosen_now is None or any(y not in years for y in chosen_now):
-        st.session_state.trend_years = years[-len(TREND_COLORS):]  # 기본: 최근 5개 연도
-    chosen = st.multiselect(
-        f"색으로 볼 연도 (최대 {len(TREND_COLORS)}개, 나머지 연도는 회색 선)",
-        years,
-        key="trend_years",
-        max_selections=len(TREND_COLORS),
-        format_func=lambda y: f"{y}년",
-    )
-    cmap = trend_color_map(chosen)
-
+def trend_figure(totals: dict[int, list], cmap: dict[int, str], height: int = 440) -> go.Figure:
+    """연도별 월 실적 추이 꺾은선 그래프 (③ 화면과 워드 보고서에서 같이 쓴다)."""
     months = [f"{m}월" for m in range(1, 13)]
     fig = go.Figure()
-    others = [y for y in years if y not in cmap]
+    others = [y for y in totals if y not in cmap]
     for i, y in enumerate(others):  # 회색 선을 먼저 그려 색 선 아래에 깔리게
         fig.add_scatter(
             x=months,
@@ -574,7 +564,7 @@ def render_trend(data: pd.DataFrame, year: int, month: int) -> None:
             hovertemplate=f"{y}년: %{{customdata}}<extra></extra>",
         )
     fig.update_layout(
-        height=440,
+        height=height,
         margin=dict(l=10, r=10, t=10, b=10),
         plot_bgcolor="#FFFFFF",
         paper_bgcolor="#FFFFFF",
@@ -585,6 +575,29 @@ def render_trend(data: pd.DataFrame, year: int, month: int) -> None:
     fig.update_xaxes(showgrid=False, linecolor="#c2c2c2")
     # 꺾은선은 추이를 보는 그래프라 0부터 시작하지 않고 데이터 범위에 맞춘다.
     fig.update_yaxes(tickformat=",", gridcolor="#e7e7e7", zerolinecolor="#c2c2c2")
+    return fig
+
+
+def render_trend(data: pd.DataFrame, year: int, month: int) -> None:
+    st.subheader("연도별 월 실적 추이")
+    totals = yearly_monthly_totals(data, year, month)
+    if not totals:
+        return
+    years = list(totals)
+    chosen_now = st.session_state.trend_years
+    if chosen_now is None or any(y not in years for y in chosen_now):
+        st.session_state.trend_years = years[-len(TREND_COLORS):]  # 기본: 최근 5개 연도
+    chosen = st.multiselect(
+        f"색으로 볼 연도 (최대 {len(TREND_COLORS)}개, 나머지 연도는 회색 선)",
+        years,
+        key="trend_years",
+        max_selections=len(TREND_COLORS),
+        format_func=lambda y: f"{y}년",
+    )
+    cmap = trend_color_map(chosen)
+
+    months = [f"{m}월" for m in range(1, 13)]
+    fig = trend_figure(totals, cmap)
     st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
 
     with st.expander("표로 보기"):
@@ -595,6 +608,63 @@ def render_trend(data: pd.DataFrame, year: int, month: int) -> None:
         for mo in months:
             column_config[mo] = st.column_config.TextColumn(mo, alignment="right")
         st.dataframe(table, hide_index=True, width="stretch", column_config=column_config)
+
+
+def report_signature(year: int, month: int) -> tuple:
+    """보고서를 만든 조건. 하나라도 바뀌면 이전 보고서는 감춘다."""
+    trend = st.session_state.trend_years or []
+    return (
+        st.session_state.file_key,
+        tuple(sorted(st.session_state.excluded)),
+        year,
+        month,
+        st.session_state.compare_year,
+        tuple(sorted(trend)),
+    )
+
+
+def trend_chart_png(data: pd.DataFrame, year: int, month: int) -> bytes | None:
+    """③ 꺾은선 그래프를 그림으로 (워드 보고서용). 그림 변환이 안 되면 None."""
+    totals = yearly_monthly_totals(data, year, month)
+    if not totals:
+        return None
+    cmap = {y: c for y, c in st.session_state.trend_colors.items() if y in totals}
+    fig = trend_figure(totals, cmap, height=290)
+    fig.update_layout(font=dict(family="Malgun Gothic, sans-serif", size=13, color="#404040"))
+    try:
+        return fig.to_image(format="png", width=1000, height=290, scale=2)
+    except Exception:
+        return None
+
+
+def render_word_report(data: pd.DataFrame, known: dict, year: int, month: int) -> None:
+    st.subheader("월간 보고서 (워드)")
+    st.caption("기준월 실적 요약, 실적 비교 코멘트, 연도별 추이 그래프, 누계 상위 5개 기관을 A4 1페이지로 만듭니다.")
+    signature = report_signature(year, month)
+    if st.button("보고서 생성", type="primary"):
+        with st.spinner("보고서를 만드는 중입니다..."):
+            chart = trend_chart_png(data, year, month)
+            content = build_word_report(
+                year,
+                month,
+                month_summary(data, known, year, month),
+                compare_sheet_items(data, known, year, month),
+                top_institutions(build_report(data, known, year, month)),
+                chart,
+                date.today(),
+            )
+        st.session_state.word_report = (signature, content, chart is not None)
+    saved = st.session_state.word_report
+    if saved is None or saved[0] != signature:
+        return
+    if not saved[2]:
+        st.warning("그래프를 그림으로 바꾸지 못해 보고서에서 연도별 추이 그래프를 뺐습니다.")
+    st.download_button(
+        "워드 다운로드",
+        data=saved[1],
+        file_name=report_filename(year, month),
+        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
 
 
 def render_compare_chart(result) -> None:

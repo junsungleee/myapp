@@ -15,7 +15,8 @@
 | 언어 | Python 3.11+ |
 | 화면 | Streamlit (탭 3개) |
 | 데이터 처리 | pandas, openpyxl |
-| 그래프 | Plotly |
+| 그래프 | Plotly (워드 보고서용 그림 변환: kaleido) |
+| 워드 | python-docx (F9 보고서) |
 | DB | SQLite (`data/app.db`): 기관 목록 저장 |
 | AI | Anthropic Claude API: F4 새 기관 성격 제안에서만 사용 |
 | 설정 | `.env` (`ANTHROPIC_API_KEY`, `CLAUDE_MODEL`) — python-dotenv로 읽음 |
@@ -32,6 +33,7 @@ core/
   report.py          # F5 보고표, F6 검증
   export.py          # F7 엑셀 생성
   compare.py         # F8 비교 계산
+  word_report.py     # F9 워드 보고서
 db.py                # SQLite 연결·institutions 테이블
 config.py            # .env 로딩 (BOM 무시)
 data/                # app.db 저장 위치 (git 제외)
