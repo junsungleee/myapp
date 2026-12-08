@@ -162,6 +162,7 @@ def test_코멘트_전월_반대방향이_상쇄():
     assert comment_lines(DATA, KNOWN, 2026, 5, KIND_MONTH) == [
         "2026년 4월 대비 2026년 5월 전체 실적은 120(-60.0%) 감소했습니다 (200 → 80).",
         "기관 실적이 190(-95.0%) 줄어 다른 부문의 증가분을 상쇄하고 전체 감소를 이끈 주요 요인입니다.",
+        "그중 기관별로는 국민연금 실적이 190(-95.0%) 줄어 가장 컸습니다.",
         "반대로 리테일 실적은 70(비교 대상 0) 늘었습니다.",
     ]
 
@@ -173,7 +174,8 @@ def test_코멘트_전분기_주요_요인_비중():
     lines = comment_lines(DATA, KNOWN, 2026, 5, KIND_QUARTER)
     assert lines[0] == "2026년 1분기 대비 2026년 2분기 (진행 중) 전체 실적은 80(+40.0%) 증가했습니다 (200 → 280)."
     assert lines[1] == "기관 실적이 60(+40.0%) 늘어 전체 증가분의 75.0%를 차지한 것이 주요 요인입니다."
-    assert lines[2] == "반대로 해외기관 실적은 30(-100.0%) 줄었습니다."
+    assert lines[2] == "그중 기관별로는 국민연금 실적이 60(+40.0%) 늘어 가장 컸습니다."
+    assert lines[3] == "반대로 해외기관 실적은 30(-100.0%) 줄었습니다."
 
 
 def test_코멘트_연도_선택은_분기별_성격():
@@ -185,7 +187,8 @@ def test_코멘트_연도_선택은_분기별_성격():
     assert parts["2분기(4~5월) 리테일"] == (0, 40)  # 2024년 6월(999)은 빠짐
     lines = comment_lines(MULTI_YEAR, KNOWN, 2026, 5, KIND_PICK_YEAR, 2024)
     assert lines[1] == "1분기 기관 실적이 150(+150.0%) 늘어 전체 증가분의 78.9%를 차지한 것이 주요 요인입니다."
-    assert len(lines) == 2  # 반대 방향 부문 없음
+    assert lines[2] == "그중 기관별로는 국민연금 실적이 150(+150.0%) 늘어 가장 컸습니다."  # 1분기 기관 안에서
+    assert len(lines) == 3  # 반대 방향 부문 없음
 
 
 def test_코멘트_변동_없음과_비교_불가():
@@ -198,3 +201,38 @@ def test_코멘트_변동_없음과_비교_불가():
         "2026년 1월 대비 2026년 2월 전체 실적은 변동이 없습니다 (100 → 100)."
     ]
     assert comment_lines(DATA, KNOWN, 2026, 5, KIND_YEAR) is None
+
+
+INSTS = pd.DataFrame(
+    [
+        ("2026-04-02", "국민연금", 100),
+        ("2026-04-03", "Alpha Capital", 50),
+        ("2026-04-04", "Beta Capital", 80),
+        ("2026-05-02", "국민연금", 160),
+        ("2026-05-03", "Alpha Capital", 20),
+        ("2026-05-04", "Gamma Capital", 30),
+        ("2026-05-05", "Beta Capital", 80),
+    ],
+    columns=["일자", "기관명", "수익"],
+).assign(일자=lambda d: pd.to_datetime(d["일자"]), 채권명="B")
+
+
+def test_기관별_증감_상위_손계산():
+    from core.compare import top_institution_changes
+
+    up, down = top_institution_changes(INSTS, KNOWN, 2026, 5, KIND_MONTH)
+    # 국민연금 100→160(+60), Gamma 0→30(+30, 증감률 계산 불가), Alpha 50→20(-30), Beta 변동 없음(목록 제외)
+    assert list(up["기관명"]) == ["국민연금", "Gamma Capital"]
+    assert list(up.iloc[0][["비교 대상", "이번", "증감액"]]) == [100, 160, 60]
+    assert up.iloc[0]["증감률(%)"] == pytest.approx(60.0)
+    assert up.iloc[1]["증감률(%)"] is None
+    assert list(down["기관명"]) == ["Alpha Capital"]
+    assert down.iloc[0]["증감액"] == -30
+    assert top_institution_changes(DATA, KNOWN, 2026, 5, KIND_YEAR) is None
+
+
+def test_기관별_증감_상위_개수_제한():
+    from core.compare import top_institution_changes
+
+    up, down = top_institution_changes(INSTS, KNOWN, 2026, 5, KIND_MONTH, n=1)
+    assert list(up["기관명"]) == ["국민연금"] and len(down) == 1

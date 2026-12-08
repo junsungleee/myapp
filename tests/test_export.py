@@ -71,3 +71,31 @@ def test_실적_비교_시트():
 def test_비교_없으면_시트_하나():
     report = build_report(DATA, {}, 2026, 2)
     assert load_workbook(BytesIO(to_excel_bytes(report, 2026, 2))).sheetnames == ["2026-02"]
+
+
+def test_기관_분석_시트와_기관별_증감():
+    from core.compare import KIND_MONTH, comment_lines, compare, top_institution_changes
+    from core.institution import concentration, new_and_lost
+
+    known = {"국민연금": "기관"}
+    report = build_report(DATA, known, 2026, 2)
+    comparisons = [(KIND_MONTH, compare(DATA, known, 2026, 2, KIND_MONTH), comment_lines(DATA, known, 2026, 2, KIND_MONTH))]
+    tops = {KIND_MONTH: top_institution_changes(DATA, known, 2026, 2, KIND_MONTH)}
+    analysis = {"기간": "2026년 1~2월 vs 2025년 1~2월", "신규·이탈": new_and_lost(DATA, known, 2026, 2), "집중도": concentration(DATA, 2026, 2)}
+    wb = load_workbook(BytesIO(to_excel_bytes(report, 2026, 2, comparisons, tops, analysis)))
+    assert wb.sheetnames == ["2026-02", "실적 비교", "기관 분석"]
+
+    ws = wb["실적 비교"]
+    col_a = [ws.cell(r, 1).value for r in range(1, ws.max_row + 1)]
+    up = col_a.index("기관별 증가 상위 5") + 3  # 제목(+1) 다음 줄이 열 제목, 그다음이 첫 기관
+    assert [ws.cell(up, c).value for c in range(1, 7)] == ["Alpha Capital", "해외기관", 0, 2500.25, 2500.25, "-"]
+    down = col_a.index("기관별 감소 상위 5") + 3
+    assert [ws.cell(down, c).value for c in range(1, 6)] == ["국민연금", "기관", 1_000_000, 0, -1_000_000]
+
+    ws = wb["기관 분석"]
+    col_a = [ws.cell(r, 1).value for r in range(1, ws.max_row + 1)]
+    assert col_a[0] == "기관 분석 (2026년 1~2월 vs 2025년 1~2월)"
+    assert col_a.count("비교할 이전 기간 데이터가 없습니다") == 2  # 2025년 데이터 없음 → 신규·이탈 모두 안내
+    top1 = col_a.index("상위 1개 기관") + 1
+    assert ws.cell(top1, 2).value == 1_000_000 / 1_002_500.25 * 100
+    assert ws.cell(top1, 3).value == "-"

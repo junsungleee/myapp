@@ -2,6 +2,7 @@
 
 - 1페이지: 기준월 실적 요약, 실적 비교 코멘트(F8)와 요약 표 1개, 연도별 추이 그림, 누계 상위 5개 기관
 - 2페이지(참고 자료): 비교 막대·누계 비중 도넛 그림, 성격별 월별 실적 표, 분기별 전년 대비 표
+- 3페이지(기관 분석, F11): 기관별 증감 상위, 신규·이탈 기관, 집중도
 - 파일명: 해외채권_월간보고서_YYYY-MM.docx
 - 금액은 원본 숫자 그대로(천 단위 쉼표). 비율은 표시만 소수 첫째 자리.
 """
@@ -23,7 +24,9 @@ from docx.table import _Cell
 
 from core.compare import (
     GROUPS,
+    INST_COLUMNS,
     KIND_YEAR,
+    NO_DATA_TEXT,
     SUMMARY_COLUMNS,
     TOTAL,
     Period,
@@ -39,6 +42,7 @@ NAVY = RGBColor(0x1F, 0x38, 0x64)
 NAVY_HEX = "1F3864"
 TOTAL_FILL = "F2F2F2"
 TOP_N = 5
+NEW_LOST_LIMIT = 10  # 신규·이탈 기관은 금액 큰 순으로 이만큼만 싣고 "외 N곳"
 
 
 def report_filename(year: int, month: int) -> str:
@@ -125,6 +129,15 @@ class Appendix:
     donut_png: bytes | None
     monthly: list[tuple[str, dict]]
     quarterly: list[tuple[str, dict, dict]] | None
+
+
+@dataclass
+class InstitutionPage:
+    """3페이지 기관 분석 (F11). tops: (증가 상위, 감소 상위) 또는 None, analysis: 앱의 institution_analysis()."""
+
+    tops_caption: str
+    tops: tuple[pd.DataFrame, pd.DataFrame] | None
+    analysis: dict
 
 
 # ---------- 워드 서식 ----------
@@ -216,15 +229,9 @@ def _picture(cell_or_doc, png: bytes, width_cm: float, caption: str) -> None:
     run.font.color.rgb = RGBColor(0x59, 0x59, 0x59)
 
 
-def _write_appendix(doc, year: int, month: int, appendix: Appendix, first_no: int) -> None:
-    doc.add_page_break()
-    title = doc.add_paragraph()
-    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    title.paragraph_format.line_spacing = Pt(20)
-    run = title.add_run(f"참고 자료 ({year}년 {month}월)")
-    run.bold = True
-    run.font.size = Pt(13)
-    run.font.color.rgb = NAVY
+def _write_appendix(doc, year: int, month: int, appendix: Appendix, first_no: int) -> int:
+    """2페이지를 쓰고 다음 절 번호를 돌려준다."""
+    _page_title(doc, f"참고 자료 ({year}년 {month}월)")
     no = first_no
     ytd = ytd_label(month)
 
@@ -250,9 +257,10 @@ def _write_appendix(doc, year: int, month: int, appendix: Appendix, first_no: in
     )
 
     _heading(doc, f"{no}. 분기별 전년 대비 실적")
+    no += 1
     if appendix.quarterly is None:
         _paragraph(doc, f"{year - 1}년 {ytd} 데이터가 없어 분기별 전년 대비 표를 넣지 않았습니다.")
-        return
+        return no
     rows = []
     for label, prev, cur in appendix.quarterly:
         rows.append([label, f"{year - 1}년"] + [fmt_amount(prev[g]) for g in GROUPS])
@@ -267,6 +275,94 @@ def _write_appendix(doc, year: int, month: int, appendix: Appendix, first_no: in
     run = note.add_run("※ 증감률 \"-\"는 전년 값이 0이라 계산할 수 없는 경우.")
     run.font.size = Pt(7.5)
     run.font.color.rgb = RGBColor(0x59, 0x59, 0x59)
+    return no
+
+
+def _page_title(doc, text: str) -> None:
+    """새 페이지 제목. 쪽 나눔 줄을 따로 두면 앞 페이지가 꽉 찰 때 빈 페이지가 생겨 제목 문단에 "앞에서 쪽 나눔"을 건다."""
+    title = doc.add_paragraph()
+    title.paragraph_format.page_break_before = True
+    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    title.paragraph_format.line_spacing = Pt(20)
+    run = title.add_run(text)
+    run.bold = True
+    run.font.size = Pt(13)
+    run.font.color.rgb = NAVY
+
+
+def _sub(doc, text: str) -> None:
+    para = doc.add_paragraph()
+    para.paragraph_format.space_before = Pt(3)
+    para.paragraph_format.space_after = Pt(2)
+    run = para.add_run(text)
+    run.bold = True
+    run.font.size = Pt(9)
+
+
+INST_WIDTHS = [4.4, 2.0, 2.9, 2.9, 2.9, 2.3]
+
+
+def _write_institution_page(doc, year: int, month: int, page: InstitutionPage, first_no: int) -> None:
+    _page_title(doc, f"기관 분석 ({year}년 {month}월)")
+    no = first_no
+
+    _heading(doc, f"{no}. 기관별 증감 상위")
+    no += 1
+    if page.tops is None:
+        _paragraph(doc, NO_DATA_TEXT + ".")
+    else:
+        _paragraph(doc, page.tops_caption)
+        for frame, title in ((page.tops[0], "증가 상위 5"), (page.tops[1], "감소 상위 5")):
+            _sub(doc, title)
+            if frame.empty:
+                _paragraph(doc, "해당 기관이 없습니다.")
+                continue
+            _table(
+                doc,
+                INST_COLUMNS,
+                [
+                    [r["기관명"], r["기관성격"], fmt_amount(r["비교 대상"]), fmt_amount(r["이번"]),
+                     fmt_amount(r["증감액"]), fmt_rate(r["증감률(%)"])]
+                    for _, r in frame.iterrows()
+                ],
+                INST_WIDTHS,
+                left_cols=2,
+            )
+
+    analysis = page.analysis
+    _heading(doc, f"{no}. 신규·이탈 기관 ({analysis['기간']})")
+    no += 1
+    changes = analysis["신규·이탈"]
+    if changes is None:
+        _paragraph(doc, NO_DATA_TEXT + ".")
+    else:
+        _paragraph(doc, f"신규 {len(changes[0])}곳, 이탈 {len(changes[1])}곳입니다. (신규는 올해, 이탈은 작년 같은 기간 실적)")
+        for frame, title in ((changes[0], "신규 기관"), (changes[1], "이탈 기관")):
+            if frame.empty:
+                continue
+            shown = frame.head(NEW_LOST_LIMIT)
+            more = len(frame) - len(shown)
+            _sub(doc, title + (f" (금액 상위 {len(shown)}곳, 외 {more}곳)" if more else ""))
+            _table(
+                doc,
+                ["기관명", "기관성격", "실적"],
+                [[r["기관명"], r["기관성격"], fmt_amount(r["금액"])] for _, r in shown.iterrows()],
+                [8.0, 3.4, 6.0],
+                left_cols=2,
+            )
+
+    _heading(doc, f"{no}. 기관 집중도 (누계에서 상위 기관이 차지하는 비중, %)")
+    share = analysis["집중도"]
+    this_label, last_label = analysis["기간"].split(" vs ")
+    _table(
+        doc,
+        ["구분", this_label, last_label, "차이(%p)"],
+        [
+            [r["구분"], fmt_rate(r["올해"], sign=False), fmt_rate(r["작년"], sign=False), fmt_rate(r["차이(%p)"])]
+            for _, r in share.iterrows()
+        ],
+        [4.4, 4.4, 4.4, 4.2],
+    )
 
 
 def build_word_report(
@@ -278,6 +374,7 @@ def build_word_report(
     chart_png: bytes | None,
     created: date,
     appendix: Appendix | None = None,
+    institutions: InstitutionPage | None = None,
 ) -> bytes:
     """comparisons: (비교 종류, Comparison 또는 None, 코멘트 줄 목록 또는 None) 목록 (엑셀 "실적 비교" 시트와 같음)."""
     doc = Document()
@@ -369,8 +466,11 @@ def build_word_report(
     run.font.size = Pt(7.5)
     run.font.color.rgb = RGBColor(0x59, 0x59, 0x59)
 
+    no = top_no + 1
     if appendix is not None:
-        _write_appendix(doc, year, month, appendix, top_no + 1)
+        no = _write_appendix(doc, year, month, appendix, no)
+    if institutions is not None:
+        _write_institution_page(doc, year, month, institutions, no)
 
     buffer = BytesIO()
     doc.save(buffer)

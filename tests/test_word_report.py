@@ -158,3 +158,27 @@ def test_전년_없으면_분기표_대신_안내():
     text = "\n".join(p.text for p in Document(BytesIO(content)).paragraphs)
     assert "4. 성격별 월별 실적" in text  # 그림이 없으면 차트 절을 빼고 번호를 당김
     assert "2025년 1~5월 데이터가 없어 분기별 전년 대비 표를 넣지 않았습니다." in text
+
+
+def test_워드_3페이지_기관_분석():
+    from core.compare import top_institution_changes
+    from core.institution import concentration, new_and_lost
+    from core.word_report import InstitutionPage
+
+    page = InstitutionPage(
+        "[전년도 대비] 2025년 1~5월 vs 2026년 1~5월",
+        top_institution_changes(DATA_2Y, KNOWN, 2026, 5, KIND_YEAR),
+        {"기간": "2026년 1~5월 vs 2025년 1~5월", "신규·이탈": new_and_lost(DATA_2Y, KNOWN, 2026, 5), "집중도": concentration(DATA_2Y, 2026, 5)},
+    )
+    content = build_word_report(2026, 5, month_summary(DATA_2Y, KNOWN, 2026, 5), _items(), [], None, date(2026, 12, 8), None, page)
+    doc = Document(BytesIO(content))
+    text = "\n".join(p.text for p in doc.paragraphs)
+    assert "기관 분석 (2026년 5월)" in text
+    assert "4. 기관별 증감 상위" in text and "6. 기관 집중도 (누계에서 상위 기관이 차지하는 비중, %)" in text
+    # 2025년 1~5월: 국민연금 60, Alpha 40 / 2026년 1~5월: 국민연금 360, 리테일 90, Alpha 30
+    assert "신규 1곳, 이탈 0곳입니다. (신규는 올해, 이탈은 작년 같은 기간 실적)" in text
+    up, down, new, share = doc.tables[-4:]
+    assert [c.text for c in up.rows[1].cells] == ["국민연금", "기관", "60", "360", "300", "+500.0"]
+    assert [c.text for c in down.rows[1].cells] == ["Alpha Capital", "해외기관", "40", "30", "-10", "-25.0"]
+    assert [c.text for c in new.rows[1].cells] == ["A증권 채권상품", "리테일", "90"]
+    assert [c.text for c in share.rows[1].cells] == ["상위 1개 기관", "75.0", "60.0", "+15.0"]

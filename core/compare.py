@@ -114,6 +114,51 @@ def group_totals(data: pd.DataFrame, known: dict[str, str], period: Period) -> d
     return totals
 
 
+INST_COLUMNS = ["기관명", "기관성격", "비교 대상", "이번", "증감액", "증감률(%)"]
+TOP_INST = 5
+
+
+def institution_totals(data: pd.DataFrame, period: Period) -> dict[str, object]:
+    """기간 안의 기관별 수익 합계 (실적 줄이 있는 기관만)."""
+    part = _in_period(data, period)
+    return {name: amount_sum(group["수익"]) for name, group in part.groupby("기관명", sort=True)}
+
+
+def institution_changes(
+    data: pd.DataFrame, known: dict[str, str], previous: Period, current: Period, category: str | None = None
+) -> pd.DataFrame:
+    """기관별 비교 대상·이번·증감액·증감률 (F11). category를 주면 그 성격의 기관만. 한쪽에만 있으면 다른 쪽은 0."""
+    prev, cur = institution_totals(data, previous), institution_totals(data, current)
+    rows = []
+    for name in sorted(set(prev) | set(cur)):
+        cat = classify(name, known)
+        if category is not None and cat != category:
+            continue
+        p, c = prev.get(name, 0), cur.get(name, 0)
+        rows.append([name, cat, p, c, amount_sum([c, -p]), change_rate(p, c)])
+    return pd.DataFrame(rows, columns=INST_COLUMNS, dtype=object)
+
+
+def top_institution_changes(
+    data: pd.DataFrame,
+    known: dict[str, str],
+    year: int,
+    month: int,
+    kind: str,
+    target_year: int | None = None,
+    n: int = TOP_INST,
+) -> tuple[pd.DataFrame, pd.DataFrame] | None:
+    """기관별 증감 상위 (증가 상위 n, 감소 상위 n). 같은 금액이면 기관명 순. 비교할 수 없으면 None."""
+    if compare(data, known, year, month, kind, target_year) is None:
+        return None
+    previous, current = periods(kind, year, month, target_year)
+    table = institution_changes(data, known, previous, current)
+    change = table["증감액"].map(float)
+    up = table[change > 0].assign(_k=-change[change > 0]).sort_values(["_k", "기관명"]).drop(columns="_k")
+    down = table[change < 0].assign(_k=change[change < 0]).sort_values(["_k", "기관명"]).drop(columns="_k")
+    return up.head(n).reset_index(drop=True), down.head(n).reset_index(drop=True)
+
+
 @dataclass
 class Segment:
     """코멘트에서 주요 요인을 찾는 부문 하나 (예: "3분기 리테일")."""
@@ -121,6 +166,9 @@ class Segment:
     label: str
     previous: object
     current: object
+    category: str | None = None  # 기관 단위로 더 들어가 볼 때 (F11)
+    previous_period: Period | None = None
+    current_period: Period | None = None
 
     @property
     def change(self):
@@ -149,16 +197,17 @@ def segments(
     previous, current = periods(kind, year, month, target_year)
     if kind not in (KIND_YEAR, KIND_PICK_YEAR):
         p, c = group_totals(data, known, previous), group_totals(data, known, current)
-        return [Segment(cat, p[cat], c[cat]) for cat in REPORT_ORDER]
+        return [Segment(cat, p[cat], c[cat], cat, previous, current) for cat in REPORT_ORDER]
 
     prev_year = previous.start[0]
     result = []
     for q in range(1, (month - 1) // 3 + 2):
         start, end = 3 * q - 2, min(3 * q, month)
-        p = group_totals(data, known, Period((prev_year, start), (prev_year, end), ""))
-        c = group_totals(data, known, Period((year, start), (year, end), ""))
+        prev_q = Period((prev_year, start), (prev_year, end), "")
+        cur_q = Period((year, start), (year, end), "")
+        p, c = group_totals(data, known, prev_q), group_totals(data, known, cur_q)
         label = _quarter_label(q, month)
-        result.extend(Segment(f"{label} {cat}", p[cat], c[cat]) for cat in REPORT_ORDER)
+        result.extend(Segment(f"{label} {cat}", p[cat], c[cat], cat, prev_q, cur_q) for cat in REPORT_ORDER)
     return result
 
 
@@ -175,6 +224,19 @@ def _rate_text(rate: float | None) -> str:
 
 def _sign(value) -> int:
     return (value > 0) - (value < 0)
+
+
+def _lead_institution(data: pd.DataFrame, known: dict[str, str], segment: Segment):
+    """부문 안에서 부문 증감과 같은 방향으로 가장 크게 변한 기관 한 줄 (F11). 없으면 None."""
+    if segment.category is None:
+        return None
+    table = institution_changes(data, known, segment.previous_period, segment.current_period, segment.category)
+    sign = _sign(segment.change)
+    same = table[table["증감액"].map(_sign) == sign]
+    if same.empty:
+        return None
+    order = same.assign(_k=-same["증감액"].map(lambda v: abs(float(v)))).sort_values(["_k", "기관명"])
+    return order.iloc[0]
 
 
 def comment_lines(
@@ -215,6 +277,12 @@ def comment_lines(
         lines.append(
             f"{top.label} 실적이 {_num(abs(top.change))}({_rate_text(top.rate)}) {moved} "
             f"다른 부문의 {opposite}분을 상쇄하고 전체 {word}를 이끈 주요 요인입니다."
+        )
+    lead = _lead_institution(data, known, top)
+    if lead is not None:
+        lines.append(
+            f"그중 기관별로는 {lead['기관명']} 실적이 {_num(abs(lead['증감액']))}({_rate_text(lead['증감률(%)'])}) "
+            f"{moved} 가장 컸습니다."
         )
     if other:
         low = max(other, key=lambda s: abs(s.change))

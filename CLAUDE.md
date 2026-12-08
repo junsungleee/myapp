@@ -17,7 +17,7 @@
 | 데이터 처리 | pandas, openpyxl |
 | 그래프 | Plotly (워드 보고서용 그림 변환: kaleido) |
 | 워드 | python-docx (F9 보고서) |
-| DB | SQLite (`data/app.db`): 기관 목록 저장 |
+| DB | SQLite (`data/app.db`): 기관 목록, 누적 실적(F10) 저장 |
 | AI | Anthropic Claude API: F4 새 기관 성격 제안에서만 사용 |
 | 설정 | `.env` (`ANTHROPIC_API_KEY`, `CLAUDE_MODEL`) — python-dotenv로 읽음 |
 
@@ -34,6 +34,8 @@ core/
   export.py          # F7 엑셀 생성
   compare.py         # F8 비교 계산
   word_report.py     # F9 워드 보고서
+  history.py         # F10 저장된 실적 + 이번 파일 합치기
+  institution.py     # F11 신규·이탈 기관, 집중도
 db.py                # SQLite 연결·institutions 테이블
 config.py            # .env 로딩 (BOM 무시)
 data/                # app.db 저장 위치 (git 제외)

@@ -26,6 +26,7 @@ from core.compare import (
     NO_DATA_TEXT,
     available_kinds,
     comment_lines,
+    top_institution_changes,
     comparable_years,
     compare,
     yearly_monthly_totals,
@@ -34,8 +35,11 @@ from core.compare import KINDS as COMPARE_KINDS
 from core.compare import TOTAL as COMPARE_TOTAL
 from core.duplicates import apply_exclusions, default_excluded, find_duplicate_groups
 from core.export import export_filename, to_excel_bytes
+from core.history import merge_with_stored, overlapping_months, stored_summary
+from core.institution import concentration, new_and_lost, ytd_periods
 from core.word_report import (
     Appendix,
+    InstitutionPage,
     build_word_report,
     key_comparison,
     month_summary,
@@ -100,6 +104,8 @@ STATE_DEFAULTS = {
     "trend_years": None,  # ③ 연도별 추이에서 색으로 볼 연도
     "trend_colors": {},  # ③ 연도 → 선 색 (선택을 바꿔도 남은 연도 색 유지)
     "word_report": None,  # ③ [보고서 생성] 결과: (만든 조건, .docx 바이트)
+    "analysis": None,  # 검토 완료 때 만든 "저장된 실적 + 이번 파일" (②③이 쓰는 데이터, F10)
+    "review_error": None,
 }
 
 
@@ -166,11 +172,26 @@ def base_year_month() -> tuple[int, int]:
 
 
 def reviewed_data() -> pd.DataFrame:
-    """중복 제외 후 데이터."""
+    """이번 파일의 중복 제외 후 데이터."""
     return apply_exclusions(st.session_state.loaded.data, st.session_state.excluded)
 
 
+def analysis_data() -> pd.DataFrame:
+    """②③이 쓰는 데이터: 저장된 실적 + 이번 파일 (이번 파일에 있는 달은 이번 파일 우선)."""
+    return st.session_state.analysis
+
+
 def finish_review() -> None:
+    """검토 완료: 이번 파일을 달 단위로 저장(F10)하고, 저장된 실적과 합친다."""
+    data = reviewed_data()
+    try:
+        db.save_records(data)
+        stored = db.load_records()
+    except Exception:
+        st.session_state.review_error = "실적을 DB에 저장하지 못했습니다. 앱을 다시 실행한 뒤 [검토 완료]를 다시 눌러주세요"
+        return
+    st.session_state.analysis = merge_with_stored(data, stored)
+    st.session_state.review_error = None
     st.session_state.review_done = True
     st.session_state.main_tab = TAB_REPORT
 
@@ -244,6 +265,15 @@ def render_read_summary() -> None:
     if loaded.bad_rows:
         numbers = ", ".join(str(n) for n in loaded.bad_rows)
         st.warning(f"읽지 못한 줄이 있습니다 (집계에서 제외): {numbers}번 줄")
+    try:
+        summary = stored_summary(db.stored_months())
+    except Exception:
+        summary = None
+    st.caption(
+        f"저장된 실적: {summary} — 비교·추이에는 저장된 실적과 이번 파일을 함께 씁니다"
+        if summary
+        else "저장된 실적: 없음 — [검토 완료]를 누르면 이번 파일이 저장되어 다음 달부터 비교에 쓰입니다"
+    )
 
 
 def render_base_month() -> None:
@@ -365,6 +395,16 @@ def new_institutions_done() -> bool:
 
 def render_review_button() -> None:
     ready = st.session_state.dup_confirmed and new_institutions_done()
+    if not st.session_state.review_done:
+        try:
+            saved = db.stored_months()
+        except Exception:
+            saved = {}
+        overlap = overlapping_months(st.session_state.loaded.data, saved)
+        if overlap:
+            st.warning(f"이미 저장된 달: {', '.join(overlap)} — 검토 완료하면 이번 파일 내용으로 바뀝니다")
+    if st.session_state.review_error:
+        st.error(st.session_state.review_error)
     left, right = st.columns([5, 1])
     if not ready:
         left.caption("중복 처리 확인과 새 기관 확인을 모두 마치면 [검토 완료]를 누를 수 있습니다.")
@@ -377,7 +417,7 @@ def render_report_tab() -> None:
     if not guard_tab():
         return
     year, month = base_year_month()
-    data = reviewed_data()
+    data = analysis_data()
     try:
         known = db.get_all_institutions()
     except Exception:
@@ -390,7 +430,14 @@ def render_report_tab() -> None:
     left.markdown(f'<div class="base-label">기준: {year}년 {month:02d}월</div>', unsafe_allow_html=True)
     right.download_button(
         "엑셀 다운로드",
-        data=to_excel_bytes(report, year, month, compare_sheet_items(data, known, year, month)),
+        data=to_excel_bytes(
+            report,
+            year,
+            month,
+            compare_sheet_items(data, known, year, month),
+            institution_tops(data, known, year, month),
+            institution_analysis(data, known, year, month),
+        ),
         file_name=export_filename(year, month),
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         type="primary",
@@ -466,11 +513,32 @@ def compare_sheet_items(data, known, year: int, month: int) -> list[tuple]:
     return items
 
 
+def institution_tops(data, known, year: int, month: int) -> dict:
+    """비교 종류 → (증가 상위, 감소 상위) 기관 표. 비교할 수 없는 종류는 빠짐 (F11)."""
+    target = pick_year_target(data, year, month)
+    result = {}
+    for kind in COMPARE_KINDS:
+        tops = top_institution_changes(data, known, year, month, kind, target if kind == KIND_PICK_YEAR else None)
+        if tops is not None:
+            result[kind] = tops
+    return result
+
+
+def institution_analysis(data, known, year: int, month: int) -> dict:
+    """신규·이탈 기관, 집중도 (전년 동기 대비, F11) — 엑셀·워드용."""
+    previous, current = ytd_periods(year, month)
+    return {
+        "기간": f"{current.label} vs {previous.label}",
+        "신규·이탈": new_and_lost(data, known, year, month),
+        "집중도": concentration(data, year, month),
+    }
+
+
 def render_compare_tab() -> None:
     if not guard_tab():
         return
     year, month = base_year_month()
-    data = reviewed_data()
+    data = analysis_data()
     try:
         known = db.get_all_institutions()
     except Exception:
@@ -521,9 +589,13 @@ def render_compare_tab() -> None:
         )
         render_compare_chart(result)
         render_compare_table(result)
+        render_institution_changes(data, known, year, month, selected, st.session_state.compare_year)
 
     st.divider()
     render_trend(data, year, month)
+
+    st.divider()
+    render_institution_analysis(data, known, year, month)
 
     st.divider()
     render_word_report(data, known, year, month)
@@ -678,17 +750,30 @@ def report_charts(data, year: int, month: int, summary, comparisons) -> tuple[li
     if key is not None:
         kind, result, _ = key
         bar_fig, bar_caption = compare_figure(result), f"[{kind}] {result.period_text}"
-    figs = [(trend_fig, 1000, 290), (bar_fig, 700, 380), (share_donut_figure(summary, month), 420, 380)]
+    figs = [(trend_fig, 1000, 260), (bar_fig, 700, 380), (share_donut_figure(summary, month), 420, 380)]
     pngs = figures_png(figs)
     ok = all(png is not None for (fig, _, _), png in zip(figs, pngs) if fig is not None)
     return pngs, bar_caption, ok
+
+
+def institution_page(data, known, year: int, month: int, comparisons) -> InstitutionPage:
+    """워드 3페이지: 요약 표와 같은 비교(전년도 대비, 안 되면 첫 비교)의 기관별 증감 상위 + 신규·이탈·집중도."""
+    key = key_comparison(comparisons)
+    tops, caption = None, ""
+    if key is not None:
+        kind, result, _ = key
+        target = pick_year_target(data, year, month) if kind == KIND_PICK_YEAR else None
+        tops = top_institution_changes(data, known, year, month, kind, target)
+        caption = f"[{kind}] {result.period_text}"
+    return InstitutionPage(caption, tops, institution_analysis(data, known, year, month))
 
 
 def render_word_report(data: pd.DataFrame, known: dict, year: int, month: int) -> None:
     st.subheader("월간 보고서 (워드)")
     st.caption(
         "1페이지: 기준월 실적 요약, 실적 비교 코멘트, 연도별 추이 그래프, 누계 상위 5개 기관 / "
-        "2페이지(참고 자료): 비교 막대·비중 도넛 그래프, 성격별 월별 실적 표, 분기별 전년 대비 표"
+        "2페이지(참고 자료): 비교 막대·비중 도넛 그래프, 성격별 월별 실적 표, 분기별 전년 대비 표 / "
+        "3페이지(기관 분석): 기관별 증감 상위, 신규·이탈 기관, 집중도"
     )
     signature = report_signature(year, month)
     if st.button("보고서 생성", type="primary"):
@@ -714,6 +799,7 @@ def render_word_report(data: pd.DataFrame, known: dict, year: int, month: int) -
                 trend_png,
                 date.today(),
                 appendix,
+                institution_page(data, known, year, month, comparisons),
             )
         st.session_state.word_report = (signature, content, charts_ok)
     saved = st.session_state.word_report
@@ -837,6 +923,81 @@ def render_compare_table(result) -> None:
         width="stretch",
         column_config=column_config,
     )
+
+
+def amount_table(frame: pd.DataFrame, amount_cols: list[str], rate_cols: list[str] = (), change_cols=()) -> None:
+    """금액·비율 표 (쉼표 표시, 오른쪽 정렬). change_cols는 증가 +·파랑, 감소 빨강."""
+    view = frame.copy()
+    for col in amount_cols:
+        view[col] = frame[col].map(fmt_change if col in change_cols else fmt_amount)
+    for col in rate_cols:
+        view[col] = frame[col].map(fmt_rate)
+    signs = [(float(v) > 0) - (float(v) < 0) for v in frame[change_cols[0]]] if change_cols else []
+
+    def row_style(row: pd.Series) -> list[str]:
+        color = {1: "color: #1F4E9C", -1: "color: #C62828"}.get(signs[row.name], "") if signs else ""
+        return [color if col in (*change_cols, *rate_cols) else "" for col in row.index]
+
+    column_config = {col: st.column_config.TextColumn(col, alignment="right") for col in (*amount_cols, *rate_cols)}
+    st.dataframe(view.style.apply(row_style, axis=1), hide_index=True, width="stretch", column_config=column_config)
+
+
+INST_AMOUNTS = ["비교 대상", "이번", "증감액"]
+
+
+def render_institution_changes(data, known, year: int, month: int, kind: str, target_year) -> None:
+    """선택한 비교의 기관별 증감 상위 (F11)."""
+    tops = top_institution_changes(data, known, year, month, kind, target_year)
+    if tops is None:
+        return
+    st.markdown("**기관별 증감 상위**")
+    left, right = st.columns(2)
+    for col, frame, title in ((left, tops[0], "증가 상위 5"), (right, tops[1], "감소 상위 5")):
+        with col:
+            st.caption(title)
+            if frame.empty:
+                st.write("해당 기관이 없습니다")
+            else:
+                amount_table(frame, INST_AMOUNTS, ["증감률(%)"], ["증감액"])
+
+
+def fmt_share(value) -> str:
+    return "-" if value is None else f"{value:,.1f}"
+
+
+def fmt_point(value) -> str:
+    return "-" if value is None else f"{value:+,.1f}"
+
+
+def render_institution_analysis(data, known, year: int, month: int) -> None:
+    """신규·이탈 기관, 집중도 (전년 동기 대비, F11)."""
+    previous, current = ytd_periods(year, month)
+    st.subheader("기관 분석")
+    st.caption(f"{current.label} vs {previous.label}".replace("~", r"\~"))  # 마크다운 취소선 방지
+    changes = new_and_lost(data, known, year, month)
+    left, right = st.columns(2)
+    for col, idx, title in ((left, 0, "신규 기관"), (right, 1, "이탈 기관")):
+        with col:
+            st.markdown(f"**{title}**" + ("" if changes is None else f" {len(changes[idx])}곳"))
+            if changes is None:
+                st.write(NO_DATA_TEXT)
+            elif changes[idx].empty:
+                st.write("해당 기관이 없습니다")
+            else:
+                label = current.label if idx == 0 else previous.label
+                amount_table(changes[idx].rename(columns={"금액": f"{label} 실적"}), [f"{label} 실적"])
+    st.markdown("**집중도** (누계에서 상위 기관이 차지하는 비중, %)")
+    share = concentration(data, year, month)
+    view = pd.DataFrame(
+        {
+            "구분": share["구분"],
+            current.label: share["올해"].map(fmt_share),
+            previous.label: share["작년"].map(fmt_share),
+            "차이(%p)": share["차이(%p)"].map(fmt_point),
+        }
+    )
+    column_config = {c: st.column_config.TextColumn(c, alignment="right") for c in view.columns[1:]}
+    st.dataframe(view, hide_index=True, width="stretch", column_config=column_config)
 
 
 # ---------- 화면 구성 ----------
