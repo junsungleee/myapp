@@ -74,11 +74,15 @@
 ## 미해결 이슈
 <!-- 버그, 막힌 점, 사용자에게 물어봐야 할 것 -->
 - PC에 Python 3.10.7만 설치되어 있음 (CLAUDE.md 기준은 3.11+). 지금은 3.10에서도 돌도록 작성 중(`from __future__ import annotations`). 3.11 이상 설치 여부를 사용자에게 확인 필요.
-- 프로젝트 폴더가 아직 git 저장소가 아님 (.gitignore는 만들어 둠)
+- git: `C:\Program Files\Git\cmd\git.exe`가 PATH에 없어 전체 경로로 실행. 이 폴더 전용 user.name=daishin
+- GitHub CLI(`C:\Program Files\GitHub CLI\gh.exe`) 설치했으나 로그인 안 됨 (push는 git 로그인 도구로 함)
 - `data/app.db`에 가짜 샘플 기관 13곳이 들어 있음 (사용자가 화면에서 [모두 확인]으로 저장). 2026-12-08 사용자 결정: 지금은 그대로 둔다. 실제 사용 전에 정리할지 다시 확인
 
 ## 실행 메모
 - 테스트: `.\.venv\Scripts\python.exe -m pytest -q`
+- 저장소: https://github.com/junsungleee/myapp (Private), 브랜치 main. 2026-12-08 첫 커밋 f49d943 push
+  - 올리지 않는 것: `.env`, `data/app.db`, `.venv`, 실제 실적 엑셀, 샘플로 만든 결과 엑셀 (.gitignore)
+  - 이 앱(Claude)에서 연 창은 로그인 창이 안 뜨는 설정(GCM_INTERACTIVE=never 등)을 물려받음 → 처음 로그인은 그 설정을 지운 창에서 함. 로그인 정보는 Windows 자격 증명에 저장됨
 
 ## 결정 기록
 <!-- PRD에 없던 것을 정했거나 사용자와 합의해 바꾼 것 -->
