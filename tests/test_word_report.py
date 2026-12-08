@@ -89,3 +89,72 @@ def test_그래프_없으면_그림_빼고_번호_당김():
     doc = Document(BytesIO(content))
     assert len(doc.inline_shapes) == 0
     assert any(p.text == "3. 1~5월 누계 상위 0개 기관" for p in doc.paragraphs)
+
+
+def test_성격별_월별_실적_손계산():
+    from core.word_report import monthly_by_type
+
+    rows = monthly_by_type(DATA, KNOWN, 2026, 5)
+    assert [label for label, _ in rows] == ["1월", "2월", "3월", "4월", "5월", "1~5월 누계"]
+    jan = rows[0][1]
+    assert (jan["리테일"], jan["기관"], jan["전체"]) == (20, 100, 120)
+    assert rows[-1][1]["기관"] == 360 and rows[-1][1]["전체"] == 480
+
+
+DATA_2Y = pd.concat(
+    [
+        DATA,
+        pd.DataFrame(
+            [(9, "2025-02-01", "국민연금", 60), (10, "2025-05-15", "Alpha Capital", 40), (11, "2025-06-01", "국민연금", 999)],
+            columns=["줄번호", "일자", "기관명", "수익"],
+        ).assign(일자=lambda d: pd.to_datetime(d["일자"]), 채권명="B"),
+    ],
+    ignore_index=True,
+)
+
+
+def test_분기별_전년_대비_손계산():
+    from core.word_report import quarterly_vs_last_year
+
+    assert quarterly_vs_last_year(DATA, KNOWN, 2026, 5) is None  # 2025년 데이터 없음
+    rows = quarterly_vs_last_year(DATA_2Y, KNOWN, 2026, 5)
+    assert [label for label, _, _ in rows] == ["1분기", "2분기(4~5월)"]
+    q1_prev, q1_cur = rows[0][1], rows[0][2]
+    assert (q1_prev["전체"], q1_cur["전체"], q1_cur["해외기관"]) == (60, 200, 30)
+    q2_prev, q2_cur = rows[1][1], rows[1][2]
+    assert (q2_prev["해외기관"], q2_prev["전체"], q2_cur["전체"]) == (40, 40, 280)  # 2025년 6월(999)은 빠짐
+
+
+def test_워드_2페이지_참고_자료():
+    from core.word_report import Appendix, monthly_by_type, quarterly_vs_last_year
+
+    appendix = Appendix(
+        bar_png=PNG_1PX,
+        bar_caption="[전월 대비] 2026년 4월 vs 2026년 5월",
+        donut_png=PNG_1PX,
+        monthly=monthly_by_type(DATA_2Y, KNOWN, 2026, 5),
+        quarterly=quarterly_vs_last_year(DATA_2Y, KNOWN, 2026, 5),
+    )
+    content = build_word_report(
+        2026, 5, month_summary(DATA_2Y, KNOWN, 2026, 5), _items(), [], PNG_1PX, date(2026, 12, 8), appendix
+    )
+    doc = Document(BytesIO(content))
+    text = "\n".join(p.text for p in doc.paragraphs)
+    assert "참고 자료 (2026년 5월)" in text
+    assert "5. 성격별 비교·비중" in text and "6. 성격별 월별 실적" in text and "7. 분기별 전년 대비 실적" in text
+    assert len(doc.inline_shapes) == 3  # 추이 + 막대 + 도넛
+
+    monthly, quarterly = doc.tables[-2], doc.tables[-1]
+    assert [c.text for c in monthly.rows[-1].cells] == ["1~5월 누계", "90", "360", "30", "0", "480"]
+    assert [c.text for c in quarterly.rows[1].cells] == ["1분기", "2025년", "0", "60", "0", "0", "60"]
+    assert [c.text for c in quarterly.rows[3].cells] == ["", "증감률(%)", "-", "+150.0", "-", "-", "+233.3"]
+
+
+def test_전년_없으면_분기표_대신_안내():
+    from core.word_report import Appendix, monthly_by_type
+
+    appendix = Appendix(None, "", None, monthly_by_type(DATA, KNOWN, 2026, 5), None)
+    content = build_word_report(2026, 5, month_summary(DATA, KNOWN, 2026, 5), _items(), [], None, date(2026, 12, 8), appendix)
+    text = "\n".join(p.text for p in Document(BytesIO(content)).paragraphs)
+    assert "4. 성격별 월별 실적" in text  # 그림이 없으면 차트 절을 빼고 번호를 당김
+    assert "2025년 1~5월 데이터가 없어 분기별 전년 대비 표를 넣지 않았습니다." in text

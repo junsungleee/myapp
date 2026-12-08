@@ -1,12 +1,14 @@
 """F9 워드 보고서 생성 (규칙 기반, AI 없음).
 
-- A4 1페이지: 기준월 실적 요약, 실적 비교 코멘트(F8)와 요약 표 1개, 연도별 추이 그림, 누계 상위 5개 기관
+- 1페이지: 기준월 실적 요약, 실적 비교 코멘트(F8)와 요약 표 1개, 연도별 추이 그림, 누계 상위 5개 기관
+- 2페이지(참고 자료): 비교 막대·누계 비중 도넛 그림, 성격별 월별 실적 표, 분기별 전년 대비 표
 - 파일명: 해외채권_월간보고서_YYYY-MM.docx
 - 금액은 원본 숫자 그대로(천 단위 쉼표). 비율은 표시만 소수 첫째 자리.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
 from io import BytesIO
 
@@ -17,8 +19,19 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
+from docx.table import _Cell
 
-from core.compare import GROUPS, KIND_YEAR, SUMMARY_COLUMNS, TOTAL, Period, group_totals
+from core.compare import (
+    GROUPS,
+    KIND_YEAR,
+    SUMMARY_COLUMNS,
+    TOTAL,
+    Period,
+    _quarter_label,
+    change_rate,
+    group_totals,
+    has_data,
+)
 from core.report import ROW_INSTITUTION, ROW_TYPE
 
 FONT = "맑은 고딕"
@@ -74,6 +87,44 @@ def key_comparison(comparisons: list[tuple]):
         if item[0] == KIND_YEAR:
             return item
     return available[0] if available else None
+
+
+def ytd_label(month: int) -> str:
+    return f"1~{month}월" if month > 1 else "1월"
+
+
+def monthly_by_type(data: pd.DataFrame, known: dict[str, str], year: int, month: int) -> list[tuple[str, dict]]:
+    """성격별 월별 실적: 1월~기준월 한 줄씩 + 마지막 누계 줄. 값은 {구분: 금액}."""
+    rows = [(f"{m}월", group_totals(data, known, Period((year, m), (year, m), ""))) for m in range(1, month + 1)]
+    rows.append((f"{ytd_label(month)} 누계", group_totals(data, known, Period((year, 1), (year, month), ""))))
+    return rows
+
+
+def quarterly_vs_last_year(
+    data: pd.DataFrame, known: dict[str, str], year: int, month: int
+) -> list[tuple[str, dict, dict]] | None:
+    """분기별 (분기 이름, 전년 {구분: 금액}, 올해 {구분: 금액}). 기준월이 분기 중간이면 두 해 모두 같은 달까지만.
+    전년 1월~기준월에 데이터가 없으면 None."""
+    if not has_data(data, Period((year - 1, 1), (year - 1, month), "")):
+        return None
+    rows = []
+    for q in range(1, (month - 1) // 3 + 2):
+        start, end = 3 * q - 2, min(3 * q, month)
+        prev = group_totals(data, known, Period((year - 1, start), (year - 1, end), ""))
+        cur = group_totals(data, known, Period((year, start), (year, end), ""))
+        rows.append((_quarter_label(q, month), prev, cur))
+    return rows
+
+
+@dataclass
+class Appendix:
+    """2페이지 참고 자료. 그림은 화면(app.py)에서 만든 PNG, 변환에 실패하면 None."""
+
+    bar_png: bytes | None
+    bar_caption: str
+    donut_png: bytes | None
+    monthly: list[tuple[str, dict]]
+    quarterly: list[tuple[str, dict, dict]] | None
 
 
 # ---------- 워드 서식 ----------
@@ -153,6 +204,71 @@ def _setup(doc) -> None:
     normal.paragraph_format.line_spacing = Pt(12.5)  # 1페이지에 맞추려고 고정 줄 간격
 
 
+def _picture(cell_or_doc, png: bytes, width_cm: float, caption: str) -> None:
+    para = cell_or_doc.paragraphs[0] if isinstance(cell_or_doc, _Cell) else cell_or_doc.add_paragraph()
+    para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    para.paragraph_format.line_spacing = 1.0  # 그림은 고정 줄 간격이면 잘린다
+    para.add_run().add_picture(BytesIO(png), width=Cm(width_cm))
+    cap = cell_or_doc.add_paragraph()
+    cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run = cap.add_run(caption)
+    run.font.size = Pt(8)
+    run.font.color.rgb = RGBColor(0x59, 0x59, 0x59)
+
+
+def _write_appendix(doc, year: int, month: int, appendix: Appendix, first_no: int) -> None:
+    doc.add_page_break()
+    title = doc.add_paragraph()
+    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    title.paragraph_format.line_spacing = Pt(20)
+    run = title.add_run(f"참고 자료 ({year}년 {month}월)")
+    run.bold = True
+    run.font.size = Pt(13)
+    run.font.color.rgb = NAVY
+    no = first_no
+    ytd = ytd_label(month)
+
+    charts = [(appendix.bar_png, 10.6, appendix.bar_caption), (appendix.donut_png, 6.4, f"{ytd} 누계 성격별 비중")]
+    charts = [c for c in charts if c[0]]
+    if charts:
+        _heading(doc, f"{no}. 성격별 비교·비중")
+        no += 1
+        holder = doc.add_table(rows=1, cols=len(charts))
+        holder.alignment = WD_TABLE_ALIGNMENT.CENTER
+        for cell, (png, width, caption) in zip(holder.rows[0].cells, charts):
+            cell.width = Cm(width + 0.3)
+            _picture(cell, png, width, caption)
+
+    _heading(doc, f"{no}. 성격별 월별 실적")
+    no += 1
+    _table(
+        doc,
+        ["월"] + GROUPS,
+        [[label] + [fmt_amount(values[g]) for g in GROUPS] for label, values in appendix.monthly],
+        [2.4] + [3.0] * len(GROUPS),
+        bold_last=True,
+    )
+
+    _heading(doc, f"{no}. 분기별 전년 대비 실적")
+    if appendix.quarterly is None:
+        _paragraph(doc, f"{year - 1}년 {ytd} 데이터가 없어 분기별 전년 대비 표를 넣지 않았습니다.")
+        return
+    rows = []
+    for label, prev, cur in appendix.quarterly:
+        rows.append([label, f"{year - 1}년"] + [fmt_amount(prev[g]) for g in GROUPS])
+        rows.append(["", f"{year}년"] + [fmt_amount(cur[g]) for g in GROUPS])
+        rows.append(["", "증감률(%)"] + [fmt_rate(change_rate(prev[g], cur[g])) for g in GROUPS])
+    table = _table(doc, ["분기", "구분"] + GROUPS, rows, [2.6, 1.8] + [2.6] * len(GROUPS), left_cols=2)
+    for r_idx in range(3, len(table.rows), 3):  # 증감률 줄은 옅은 회색
+        for cell in table.rows[r_idx].cells:
+            _shade(cell, TOTAL_FILL)
+    note = doc.add_paragraph()
+    note.paragraph_format.space_before = Pt(3)
+    run = note.add_run("※ 증감률 \"-\"는 전년 값이 0이라 계산할 수 없는 경우.")
+    run.font.size = Pt(7.5)
+    run.font.color.rgb = RGBColor(0x59, 0x59, 0x59)
+
+
 def build_word_report(
     year: int,
     month: int,
@@ -161,6 +277,7 @@ def build_word_report(
     top: list[tuple[str, str, object]],
     chart_png: bytes | None,
     created: date,
+    appendix: Appendix | None = None,
 ) -> bytes:
     """comparisons: (비교 종류, Comparison 또는 None, 코멘트 줄 목록 또는 None) 목록 (엑셀 "실적 비교" 시트와 같음)."""
     doc = Document()
@@ -180,7 +297,7 @@ def build_word_report(
     # 1. 기준월 실적 요약
     _heading(doc, "1. 기준월 실적 요약")
     total = summary[summary["구분"] == TOTAL].iloc[0]
-    ytd = f"1~{month}월" if month > 1 else "1월"
+    ytd = ytd_label(month)
     _paragraph(
         doc,
         f"{year}년 {month}월 실적은 {fmt_amount(total['기준월'])}, {year}년 {ytd} 누계는 {fmt_amount(total['누계'])}입니다.",
@@ -236,7 +353,8 @@ def build_word_report(
         pic.add_run().add_picture(BytesIO(chart_png), width=Cm(17.0))
 
     # 4. 누계 상위 기관
-    _heading(doc, f"{4 if chart_png else 3}. {ytd} 누계 상위 {len(top)}개 기관")
+    top_no = 4 if chart_png else 3
+    _heading(doc, f"{top_no}. {ytd} 누계 상위 {len(top)}개 기관")
     _table(
         doc,
         ["순위", "기관명", "기관성격", f"{ytd} 누계"],
@@ -250,6 +368,9 @@ def build_word_report(
     run = foot.add_run("※ 업로드한 일별 실적 파일(중복 제외)로 앱이 자동 작성. 금액은 원본 숫자 그대로이며 비율은 소수 첫째 자리 표시.")
     run.font.size = Pt(7.5)
     run.font.color.rgb = RGBColor(0x59, 0x59, 0x59)
+
+    if appendix is not None:
+        _write_appendix(doc, year, month, appendix, top_no + 1)
 
     buffer = BytesIO()
     doc.save(buffer)

@@ -7,10 +7,13 @@ from __future__ import annotations
 
 import html
 import math
+import os
+import tempfile
 from datetime import date
 
 import pandas as pd
 import plotly.graph_objects as go
+import plotly.io as pio
 import streamlit as st
 
 import config
@@ -31,7 +34,16 @@ from core.compare import KINDS as COMPARE_KINDS
 from core.compare import TOTAL as COMPARE_TOTAL
 from core.duplicates import apply_exclusions, default_excluded, find_duplicate_groups
 from core.export import export_filename, to_excel_bytes
-from core.word_report import build_word_report, month_summary, report_filename, top_institutions
+from core.word_report import (
+    Appendix,
+    build_word_report,
+    key_comparison,
+    month_summary,
+    monthly_by_type,
+    quarterly_vs_last_year,
+    report_filename,
+    top_institutions,
+)
 from core.loader import LoadError, is_xlsx, load_daily_file
 from core.report import AMOUNT_COLS, ROW_INSTITUTION, ROW_TYPE, build_report, validate, visible_table
 
@@ -623,42 +635,92 @@ def report_signature(year: int, month: int) -> tuple:
     )
 
 
-def trend_chart_png(data: pd.DataFrame, year: int, month: int) -> bytes | None:
-    """③ 꺾은선 그래프를 그림으로 (워드 보고서용). 그림 변환이 안 되면 None."""
-    totals = yearly_monthly_totals(data, year, month)
-    if not totals:
-        return None
-    cmap = {y: c for y, c in st.session_state.trend_colors.items() if y in totals}
-    fig = trend_figure(totals, cmap, height=290)
-    fig.update_layout(font=dict(family="Malgun Gothic, sans-serif", size=13, color="#404040"))
+REPORT_FONT = dict(family="Malgun Gothic, sans-serif", size=13, color="#404040")
+
+
+def figures_png(items: list[tuple]) -> list[bytes | None]:
+    """그래프 여러 개를 한 번에 그림으로 (워드 보고서용, 브라우저를 한 번만 띄워 빠름).
+    items: (그래프 또는 None, 가로, 세로). 그림 변환이 안 되면 None."""
+    todo = [(i, fig, w, h) for i, (fig, w, h) in enumerate(items) if fig is not None]
+    result: list[bytes | None] = [None] * len(items)
+    if not todo:
+        return result
+    for _, fig, _, h in todo:
+        fig.update_layout(font=REPORT_FONT, height=h)
     try:
-        return fig.to_image(format="png", width=1000, height=290, scale=2)
+        with tempfile.TemporaryDirectory() as folder:
+            paths = [os.path.join(folder, f"{i}.png") for i, *_ in todo]
+            pio.write_images(
+                [fig for _, fig, _, _ in todo],
+                paths,
+                format="png",
+                width=[w for *_, w, _ in todo],
+                height=[h for *_, h in todo],
+                scale=2,
+            )
+            for (i, *_), path in zip(todo, paths):
+                with open(path, "rb") as f:
+                    result[i] = f.read()
     except Exception:
-        return None
+        pass
+    return result
+
+
+def report_charts(data, year: int, month: int, summary, comparisons) -> tuple[list, str, bool]:
+    """보고서 그림 3개 (추이, 비교 막대, 비중 도넛), 막대 설명, 그림을 모두 만들었는지 여부."""
+    totals = yearly_monthly_totals(data, year, month)
+    trend_fig = None
+    if totals:
+        cmap = {y: c for y, c in st.session_state.trend_colors.items() if y in totals}
+        trend_fig = trend_figure(totals, cmap)  # ③에서 고른 색 연도 그대로
+    key = key_comparison(comparisons)
+    bar_fig, bar_caption = None, ""
+    if key is not None:
+        kind, result, _ = key
+        bar_fig, bar_caption = compare_figure(result), f"[{kind}] {result.period_text}"
+    figs = [(trend_fig, 1000, 290), (bar_fig, 700, 380), (share_donut_figure(summary, month), 420, 380)]
+    pngs = figures_png(figs)
+    ok = all(png is not None for (fig, _, _), png in zip(figs, pngs) if fig is not None)
+    return pngs, bar_caption, ok
 
 
 def render_word_report(data: pd.DataFrame, known: dict, year: int, month: int) -> None:
     st.subheader("월간 보고서 (워드)")
-    st.caption("기준월 실적 요약, 실적 비교 코멘트, 연도별 추이 그래프, 누계 상위 5개 기관을 A4 1페이지로 만듭니다.")
+    st.caption(
+        "1페이지: 기준월 실적 요약, 실적 비교 코멘트, 연도별 추이 그래프, 누계 상위 5개 기관 / "
+        "2페이지(참고 자료): 비교 막대·비중 도넛 그래프, 성격별 월별 실적 표, 분기별 전년 대비 표"
+    )
     signature = report_signature(year, month)
     if st.button("보고서 생성", type="primary"):
         with st.spinner("보고서를 만드는 중입니다..."):
-            chart = trend_chart_png(data, year, month)
+            summary = month_summary(data, known, year, month)
+            comparisons = compare_sheet_items(data, known, year, month)
+            (trend_png, bar_png, donut_png), bar_caption, charts_ok = report_charts(
+                data, year, month, summary, comparisons
+            )
+            appendix = Appendix(
+                bar_png=bar_png,
+                bar_caption=bar_caption,
+                donut_png=donut_png,
+                monthly=monthly_by_type(data, known, year, month),
+                quarterly=quarterly_vs_last_year(data, known, year, month),
+            )
             content = build_word_report(
                 year,
                 month,
-                month_summary(data, known, year, month),
-                compare_sheet_items(data, known, year, month),
+                summary,
+                comparisons,
                 top_institutions(build_report(data, known, year, month)),
-                chart,
+                trend_png,
                 date.today(),
+                appendix,
             )
-        st.session_state.word_report = (signature, content, chart is not None)
+        st.session_state.word_report = (signature, content, charts_ok)
     saved = st.session_state.word_report
     if saved is None or saved[0] != signature:
         return
     if not saved[2]:
-        st.warning("그래프를 그림으로 바꾸지 못해 보고서에서 연도별 추이 그래프를 뺐습니다.")
+        st.warning("일부 그래프를 그림으로 바꾸지 못해 보고서에서 뺐습니다. 표와 문장은 모두 들어 있습니다.")
     st.download_button(
         "워드 다운로드",
         data=saved[1],
@@ -668,6 +730,11 @@ def render_word_report(data: pd.DataFrame, known: dict, year: int, month: int) -
 
 
 def render_compare_chart(result) -> None:
+    st.plotly_chart(compare_figure(result), width="stretch", config={"displayModeBar": False})
+
+
+def compare_figure(result, height: int = 420) -> go.Figure:
+    """성격별 묶음 막대그래프 (③ 화면과 워드 보고서에서 같이 쓴다)."""
     summary = result.summary
     groups = list(summary["구분"])
     fig = go.Figure()
@@ -686,7 +753,7 @@ def render_compare_chart(result) -> None:
         )
     fig.update_layout(
         barmode="group",
-        height=420,
+        height=height,
         margin=dict(l=10, r=10, t=10, b=10),
         plot_bgcolor="#FFFFFF",
         paper_bgcolor="#FFFFFF",
@@ -694,7 +761,36 @@ def render_compare_chart(result) -> None:
         font=dict(color="#404040"),
     )
     fig.update_yaxes(tickformat=",", gridcolor="#E0E0E0", zerolinecolor="#BFBFBF")
-    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+    return fig
+
+
+# 도넛 조각 색: 추이 그래프와 같은 검증된 색 중 4개. 조각마다 이름·비율을 글자로도 적는다.
+SHARE_COLORS = ["#257de0", "#00b894", "#f2a600", "#ec4647"]
+
+
+def share_donut_figure(summary: pd.DataFrame, month: int) -> go.Figure | None:
+    """누계 성격별 비중 도넛 (워드 보고서용). 누계가 0이면 None."""
+    rows = summary[summary["구분"] != COMPARE_TOTAL]
+    total = summary[summary["구분"] == COMPARE_TOTAL].iloc[0]["누계"]
+    if total == 0:
+        return None
+    fig = go.Figure(
+        go.Pie(
+            labels=list(rows["구분"]),
+            values=[float(v) for v in rows["누계"]],
+            hole=0.55,
+            sort=False,
+            direction="clockwise",
+            marker=dict(colors=SHARE_COLORS, line=dict(color="#FFFFFF", width=2)),
+            texttemplate="%{label}<br>%{percent:.1%}",
+            textposition="outside",
+            showlegend=False,
+        )
+    )
+    label = f"1~{month}월 누계" if month > 1 else "1월 누계"
+    fig.add_annotation(text=f"{label}<br><b>{fmt_amount(total)}</b>", showarrow=False, font=dict(size=13))
+    fig.update_layout(margin=dict(l=40, r=40, t=30, b=30), paper_bgcolor="#FFFFFF")
+    return fig
 
 
 def fmt_change(value) -> str:
