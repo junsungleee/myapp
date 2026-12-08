@@ -114,6 +114,115 @@ def group_totals(data: pd.DataFrame, known: dict[str, str], period: Period) -> d
     return totals
 
 
+@dataclass
+class Segment:
+    """코멘트에서 주요 요인을 찾는 부문 하나 (예: "3분기 리테일")."""
+
+    label: str
+    previous: object
+    current: object
+
+    @property
+    def change(self):
+        return amount_sum([self.current, -self.previous])
+
+    @property
+    def rate(self) -> float | None:
+        return change_rate(self.previous, self.current)
+
+
+def _quarter_label(q: int, month: int) -> str:
+    start, end = 3 * q - 2, min(3 * q, month)
+    if end == 3 * q:
+        return f"{q}분기"
+    return f"{q}분기({start}월)" if start == end else f"{q}분기({start}~{end}월)"
+
+
+def segments(
+    data: pd.DataFrame, known: dict[str, str], year: int, month: int, kind: str, target_year: int | None = None
+) -> list[Segment]:
+    """부문별 비교 대상·이번 값.
+
+    - 전월·전분기 대비: 성격별
+    - 전년도·연도 선택 비교: 분기×성격. 기준월이 분기 중간이면 그 분기는 두 해 모두 같은 달까지만.
+    """
+    previous, current = periods(kind, year, month, target_year)
+    if kind not in (KIND_YEAR, KIND_PICK_YEAR):
+        p, c = group_totals(data, known, previous), group_totals(data, known, current)
+        return [Segment(cat, p[cat], c[cat]) for cat in REPORT_ORDER]
+
+    prev_year = previous.start[0]
+    result = []
+    for q in range(1, (month - 1) // 3 + 2):
+        start, end = 3 * q - 2, min(3 * q, month)
+        p = group_totals(data, known, Period((prev_year, start), (prev_year, end), ""))
+        c = group_totals(data, known, Period((year, start), (year, end), ""))
+        label = _quarter_label(q, month)
+        result.extend(Segment(f"{label} {cat}", p[cat], c[cat]) for cat in REPORT_ORDER)
+    return result
+
+
+def _num(value) -> str:
+    """문장 속 금액: 천 단위 쉼표만 (반올림·단위 변환 없음)."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return f"{value:,}"
+
+
+def _rate_text(rate: float | None) -> str:
+    return "비교 대상 0" if rate is None else f"{rate:+.1f}%"
+
+
+def _sign(value) -> int:
+    return (value > 0) - (value < 0)
+
+
+def comment_lines(
+    data: pd.DataFrame, known: dict[str, str], year: int, month: int, kind: str, target_year: int | None = None
+) -> list[str] | None:
+    """자동 분석 코멘트 (규칙 기반, AI 없음). 비교할 수 없으면 None.
+
+    1) 전체 증감 2) 같은 방향으로 가장 크게 변한 부문(주요 요인)과 전체 증감에서 차지하는 비율
+    3) 반대 방향으로 가장 크게 변한 부문 (있을 때만)
+    """
+    result = compare(data, known, year, month, kind, target_year)
+    if result is None:
+        return None
+    total = result.summary[result.summary["구분"] == TOTAL].iloc[0]
+    diff = total["증감액"]
+    head = f"{result.previous.label} 대비 {result.current.label} 전체 실적은"
+    flow = f"({_num(total['비교 대상'])} → {_num(total['이번'])})"
+    if diff == 0:
+        return [f"{head} 변동이 없습니다 {flow}."]
+
+    up = diff > 0
+    word = "증가" if up else "감소"
+    lines = [f"{head} {_num(abs(diff))}({_rate_text(total['증감률(%)'])}) {word}했습니다 {flow}."]
+
+    parts = segments(data, known, year, month, kind, target_year)
+    same = [s for s in parts if _sign(s.change) == _sign(diff)]
+    other = [s for s in parts if _sign(s.change) == -_sign(diff)]
+    top = max(same, key=lambda s: abs(s.change))  # 부문 합 = 전체이므로 같은 방향 부문은 항상 있다
+    moved = "늘어" if up else "줄어"
+    share = float(top.change) / float(diff) * 100
+    if share <= 100:
+        lines.append(
+            f"{top.label} 실적이 {_num(abs(top.change))}({_rate_text(top.rate)}) {moved} "
+            f"전체 {word}분의 {share:.1f}%를 차지한 것이 주요 요인입니다."
+        )
+    else:
+        opposite = "감소" if up else "증가"
+        lines.append(
+            f"{top.label} 실적이 {_num(abs(top.change))}({_rate_text(top.rate)}) {moved} "
+            f"다른 부문의 {opposite}분을 상쇄하고 전체 {word}를 이끈 주요 요인입니다."
+        )
+    if other:
+        low = max(other, key=lambda s: abs(s.change))
+        back = "줄었습니다" if up else "늘었습니다"
+        lines.append(f"반대로 {low.label} 실적은 {_num(abs(low.change))}({_rate_text(low.rate)}) {back}.")
+    return lines
+
+
 def yearly_monthly_totals(data: pd.DataFrame, year: int, month: int) -> dict[int, list]:
     """연도별 월 실적 추이: {연도: [1월 … 12월 전체 수익]} (기준연도까지, 오래된 연도부터).
 

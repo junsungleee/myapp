@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import html
 import math
 
 import pandas as pd
@@ -20,6 +21,7 @@ from core.compare import (
     KIND_PICK_YEAR,
     NO_DATA_TEXT,
     available_kinds,
+    comment_lines,
     comparable_years,
     compare,
     yearly_monthly_totals,
@@ -53,6 +55,7 @@ st.markdown(
               color: #FFFFFF; font-weight: 700; }}
     .badge-ok {{ background: #2E7D32; }}
     .badge-ng {{ background: #C62828; }}
+    .comment-box {{ border-left: 4px solid {NAVY}; background: #F4F6FA; padding: 0.7rem 1rem; margin: 0.4rem 0 0.8rem; line-height: 1.7; }}
     .base-label {{ font-size: 1.1rem; font-weight: 700; color: {NAVY}; padding-top: 0.4rem; }}
     .hdr {{ font-weight: 700; color: #404040; border-bottom: 1px solid #BFBFBF; padding-bottom: 0.3rem; }}
     [data-testid="stMetricValue"] {{ font-size: 1.6rem; }}
@@ -372,7 +375,7 @@ def render_report_tab() -> None:
     left.markdown(f'<div class="base-label">기준: {year}년 {month:02d}월</div>', unsafe_allow_html=True)
     right.download_button(
         "엑셀 다운로드",
-        data=to_excel_bytes(report, year, month),
+        data=to_excel_bytes(report, year, month, compare_sheet_items(data, known, year, month)),
         file_name=export_filename(year, month),
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         type="primary",
@@ -429,6 +432,25 @@ def select_compare_kind(kind: str) -> None:
     st.session_state.compare_kind = kind
 
 
+def pick_year_target(data, year: int, month: int) -> int | None:
+    """③에서 고른 비교 연도. 아직 고르지 않았거나 목록에 없으면 가장 최근 연도."""
+    years = comparable_years(data, year, month)
+    chosen = st.session_state.get("compare_year")
+    return chosen if chosen in years else (years[0] if years else None)
+
+
+def compare_sheet_items(data, known, year: int, month: int) -> list[tuple]:
+    """엑셀 "실적 비교" 시트용: (비교 종류, 결과, 코멘트) 목록."""
+    target = pick_year_target(data, year, month)
+    items = []
+    for kind in COMPARE_KINDS:
+        target_year = target if kind == KIND_PICK_YEAR else None
+        result = compare(data, known, year, month, kind, target_year=target_year)
+        lines = None if result is None else comment_lines(data, known, year, month, kind, target_year)
+        items.append((kind, result, lines))
+    return items
+
+
 def render_compare_tab() -> None:
     if not guard_tab():
         return
@@ -444,8 +466,7 @@ def render_compare_tab() -> None:
     selected = st.session_state.compare_kind
     years = comparable_years(data, year, month)
     # 기준월을 바꿔 고른 연도가 목록에서 빠졌으면 가장 최근 연도로
-    if st.session_state.get("compare_year") not in years:
-        st.session_state.compare_year = years[0] if years else None
+    st.session_state.compare_year = pick_year_target(data, year, month)
 
     cols = st.columns([1, 1, 1, 1.2, 1, 0.8], vertical_alignment="center")
     for col, kind in zip(cols, COMPARE_KINDS):
@@ -478,6 +499,11 @@ def render_compare_tab() -> None:
         empty_message(NO_DATA_TEXT)
     else:
         st.markdown(f'<div class="base-label">{result.period_text}</div>', unsafe_allow_html=True)
+        lines = comment_lines(data, known, year, month, selected, target_year=st.session_state.compare_year)
+        st.markdown(
+            '<div class="comment-box"><b>자동 분석 코멘트</b><br>' + "<br>".join(html.escape(t) for t in lines) + "</div>",
+            unsafe_allow_html=True,
+        )
         render_compare_chart(result)
         render_compare_table(result)
 

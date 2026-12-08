@@ -153,3 +153,48 @@ def test_증감률():
     assert change_rate(0, 10) is None
     assert change_rate(200, 250) == pytest.approx(25.0)
     assert change_rate(-100, -50) == pytest.approx(50.0)  # 음수 기준은 절대값으로 나눔
+
+
+def test_코멘트_전월_반대방향이_상쇄():
+    from core.compare import comment_lines
+
+    # 4월 → 5월: 기관 200→10(-190), 리테일 0→70(+70), 전체 200→80(-120)
+    assert comment_lines(DATA, KNOWN, 2026, 5, KIND_MONTH) == [
+        "2026년 4월 대비 2026년 5월 전체 실적은 120(-60.0%) 감소했습니다 (200 → 80).",
+        "기관 실적이 190(-95.0%) 줄어 다른 부문의 증가분을 상쇄하고 전체 감소를 이끈 주요 요인입니다.",
+        "반대로 리테일 실적은 70(비교 대상 0) 늘었습니다.",
+    ]
+
+
+def test_코멘트_전분기_주요_요인_비중():
+    from core.compare import comment_lines
+
+    # 1분기 → 4~5월: 기관 150→210(+60), 리테일 20→70(+50), 해외기관 30→0(-30), 전체 +80
+    lines = comment_lines(DATA, KNOWN, 2026, 5, KIND_QUARTER)
+    assert lines[0] == "2026년 1분기 대비 2026년 2분기 (진행 중) 전체 실적은 80(+40.0%) 증가했습니다 (200 → 280)."
+    assert lines[1] == "기관 실적이 60(+40.0%) 늘어 전체 증가분의 75.0%를 차지한 것이 주요 요인입니다."
+    assert lines[2] == "반대로 해외기관 실적은 30(-100.0%) 줄었습니다."
+
+
+def test_코멘트_연도_선택은_분기별_성격():
+    from core.compare import comment_lines, segments
+
+    # 2024년 vs 2026년 1~5월: 1분기 기관 100→250(+150), 2분기(4~5월) 리테일 0→40(+40), 전체 +190
+    parts = {s.label: (s.previous, s.current) for s in segments(MULTI_YEAR, KNOWN, 2026, 5, KIND_PICK_YEAR, 2024)}
+    assert parts["1분기 기관"] == (100, 250)
+    assert parts["2분기(4~5월) 리테일"] == (0, 40)  # 2024년 6월(999)은 빠짐
+    lines = comment_lines(MULTI_YEAR, KNOWN, 2026, 5, KIND_PICK_YEAR, 2024)
+    assert lines[1] == "1분기 기관 실적이 150(+150.0%) 늘어 전체 증가분의 78.9%를 차지한 것이 주요 요인입니다."
+    assert len(lines) == 2  # 반대 방향 부문 없음
+
+
+def test_코멘트_변동_없음과_비교_불가():
+    from core.compare import comment_lines
+
+    data = pd.DataFrame(
+        {"일자": pd.to_datetime(["2026-01-05", "2026-02-05"]), "기관명": ["국민연금"] * 2, "수익": [100, 100]}
+    )
+    assert comment_lines(data, KNOWN, 2026, 2, KIND_MONTH) == [
+        "2026년 1월 대비 2026년 2월 전체 실적은 변동이 없습니다 (100 → 100)."
+    ]
+    assert comment_lines(DATA, KNOWN, 2026, 5, KIND_YEAR) is None
