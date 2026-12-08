@@ -1,0 +1,18 @@
+# 비밀 설정
+.env
+
+# 로컬 DB
+data/app.db
+data/*.db
+
+# 실제 실적 파일 (엑셀)
+*.xlsx
+*.xls
+!tests/fixtures/*.xlsx
+tests/fixtures/해외채권_월간실적_*.xlsx
+
+# 파이썬
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
