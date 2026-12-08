@@ -79,6 +79,8 @@
 - `data/app.db`에 가짜 샘플 기관 13곳이 들어 있음 (사용자가 화면에서 [모두 확인]으로 저장). 2026-12-08 사용자 결정: 지금은 그대로 둔다. 실제 사용 전에 정리할지 다시 확인
 
 ## 실행 메모
+- 사용자 실행: `실행.bat` 더블클릭 (바탕화면 바로가기 "해외채권 월간실적 보고"). 서버 시작 후 4초 뒤 브라우저(http://localhost:8501) 열림. 이미 실행 중이면 브라우저만 엶. 검은 창을 닫으면 앱 종료
+- 배포: 2026-12-08 사용자 결정 — Vercel 배포 안 함(Streamlit은 Vercel에서 동작 안 함, PRD상 로컬 1인 사용). 로컬 실행 유지
 - 테스트: `.\.venv\Scripts\python.exe -m pytest -q`
 - 저장소: https://github.com/junsungleee/myapp (Private), 브랜치 main. 2026-12-08 첫 커밋 f49d943 push
   - 올리지 않는 것: `.env`, `data/app.db`, `.venv`, 실제 실적 엑셀, 샘플로 만든 결과 엑셀 (.gitignore)
