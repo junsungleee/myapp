@@ -15,7 +15,15 @@ import config
 import db
 from core.ai_suggest import make_client, suggest_new_institutions
 from core.classify import CATEGORIES, find_new_institutions
-from core.compare import KIND_MONTH, KIND_PICK_YEAR, NO_DATA_TEXT, available_kinds, comparable_years, compare
+from core.compare import (
+    KIND_MONTH,
+    KIND_PICK_YEAR,
+    NO_DATA_TEXT,
+    available_kinds,
+    comparable_years,
+    compare,
+    yearly_monthly_totals,
+)
 from core.compare import KINDS as COMPARE_KINDS
 from core.compare import TOTAL as COMPARE_TOTAL
 from core.duplicates import apply_exclusions, default_excluded, find_duplicate_groups
@@ -72,6 +80,8 @@ STATE_DEFAULTS = {
     "base_month": None,  # "YYYY-MM"
     "compare_kind": KIND_MONTH,  # ③ 처음에는 [전월 대비]
     "compare_year": None,  # ③ [연도 선택 비교]에서 고른 연도
+    "trend_years": None,  # ③ 연도별 추이에서 색으로 볼 연도
+    "trend_colors": {},  # ③ 연도 → 선 색 (선택을 바꿔도 남은 연도 색 유지)
 }
 
 
@@ -466,11 +476,99 @@ def render_compare_tab() -> None:
     result = compare(data, known, year, month, selected, target_year=st.session_state.compare_year)
     if result is None:  # 선택된 비교(처음 전월 대비)의 이전 기간 데이터가 없을 때
         empty_message(NO_DATA_TEXT)
-        return
+    else:
+        st.markdown(f'<div class="base-label">{result.period_text}</div>', unsafe_allow_html=True)
+        render_compare_chart(result)
+        render_compare_table(result)
 
-    st.markdown(f'<div class="base-label">{result.period_text}</div>', unsafe_allow_html=True)
-    render_compare_chart(result)
-    render_compare_table(result)
+    st.divider()
+    render_trend(data, year, month)
+
+
+# 연도별 추이 선 색: 모든 쌍을 색각 이상 기준으로 검증해 통과한 5색 (빨강·파랑·청록·노랑·초록).
+# 6색 이상은 서로 구분이 안 되는 쌍이 생겨 최대 5개 연도만 색으로 보이고, 나머지는 회색 선.
+TREND_COLORS = ["#ec4647", "#257de0", "#00b894", "#f2a600", "#008a17"]
+TREND_OTHER = "#c2c2c2"
+
+
+def trend_color_map(chosen: list[int]) -> dict[int, str]:
+    """연도 → 색. 이미 색이 정해진 연도는 선택을 바꿔도 같은 색을 유지한다."""
+    cmap: dict = st.session_state.trend_colors
+    for y in list(cmap):
+        if y not in chosen:
+            del cmap[y]
+    for y in sorted(chosen):
+        if y not in cmap:
+            cmap[y] = next(c for c in TREND_COLORS if c not in cmap.values())
+    return cmap
+
+
+def render_trend(data: pd.DataFrame, year: int, month: int) -> None:
+    st.subheader("연도별 월 실적 추이")
+    totals = yearly_monthly_totals(data, year, month)
+    if not totals:
+        return
+    years = list(totals)
+    chosen_now = st.session_state.trend_years
+    if chosen_now is None or any(y not in years for y in chosen_now):
+        st.session_state.trend_years = years[-len(TREND_COLORS):]  # 기본: 최근 5개 연도
+    chosen = st.multiselect(
+        f"색으로 볼 연도 (최대 {len(TREND_COLORS)}개, 나머지 연도는 회색 선)",
+        years,
+        key="trend_years",
+        max_selections=len(TREND_COLORS),
+        format_func=lambda y: f"{y}년",
+    )
+    cmap = trend_color_map(chosen)
+
+    months = [f"{m}월" for m in range(1, 13)]
+    fig = go.Figure()
+    others = [y for y in years if y not in cmap]
+    for i, y in enumerate(others):  # 회색 선을 먼저 그려 색 선 아래에 깔리게
+        fig.add_scatter(
+            x=months,
+            y=[None if v is None else float(v) for v in totals[y]],
+            name="그 외 연도" if i == 0 else f"{y}년",
+            legendgroup="other",
+            showlegend=i == 0,
+            mode="lines",
+            line=dict(color=TREND_OTHER, width=1),
+            customdata=[fmt_amount(v) for v in totals[y]],
+            hovertemplate=f"{y}년: %{{customdata}}<extra></extra>",
+        )
+    for y in sorted(cmap):
+        fig.add_scatter(
+            x=months,
+            y=[None if v is None else float(v) for v in totals[y]],
+            name=f"{y}년",
+            mode="lines+markers",
+            line=dict(color=cmap[y], width=2),
+            marker=dict(size=8, color=cmap[y], line=dict(color="#FFFFFF", width=2)),
+            customdata=[fmt_amount(v) for v in totals[y]],
+            hovertemplate=f"{y}년: %{{customdata}}<extra></extra>",
+        )
+    fig.update_layout(
+        height=440,
+        margin=dict(l=10, r=10, t=10, b=10),
+        plot_bgcolor="#FFFFFF",
+        paper_bgcolor="#FFFFFF",
+        hovermode="x unified",
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0, traceorder="normal"),
+        font=dict(color="#404040"),
+    )
+    fig.update_xaxes(showgrid=False, linecolor="#c2c2c2")
+    # 꺾은선은 추이를 보는 그래프라 0부터 시작하지 않고 데이터 범위에 맞춘다.
+    fig.update_yaxes(tickformat=",", gridcolor="#e7e7e7", zerolinecolor="#c2c2c2")
+    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+
+    with st.expander("표로 보기"):
+        table = pd.DataFrame(
+            {"연도": [f"{y}년" for y in years], **{mo: [fmt_amount(totals[y][i]) for y in years] for i, mo in enumerate(months)}}
+        )
+        column_config = {"연도": st.column_config.TextColumn("연도", pinned=True, width="small")}
+        for mo in months:
+            column_config[mo] = st.column_config.TextColumn(mo, alignment="right")
+        st.dataframe(table, hide_index=True, width="stretch", column_config=column_config)
 
 
 def render_compare_chart(result) -> None:

@@ -131,6 +131,24 @@ def test_연도_선택_잘못된_입력():
         periods(KIND_PICK_YEAR, 2026, 5, 2027)
 
 
+def test_연도별_월_추이_손계산():
+    from core.compare import yearly_monthly_totals
+
+    result = yearly_monthly_totals(MULTI_YEAR, 2026, 5)
+    assert list(result) == [2023, 2024, 2025, 2026]  # 첫 데이터 연도 ~ 기준연도, 오래된 순
+    N = None
+    assert result[2023] == [N] * 7 + [50, 0, 0, 0, 0]  # 첫 데이터(2023-08) 이전 달은 빈칸
+    assert result[2024] == [0, 100, 0, 0, 0, 999, 0, 0, 0, 0, 0, 0]  # 지난 해는 12월까지
+    assert result[2026] == [250, 0, 0, 40, 0] + [N] * 7  # 기준월 이후 빈칸
+
+
+def test_연도별_월_추이_기준연도_이후_제외():
+    from core.compare import yearly_monthly_totals
+
+    assert list(yearly_monthly_totals(MULTI_YEAR, 2025, 12)) == [2023, 2024, 2025]
+    assert yearly_monthly_totals(MULTI_YEAR.iloc[0:0], 2026, 5) == {}
+
+
 def test_증감률():
     assert change_rate(0, 10) is None
     assert change_rate(200, 250) == pytest.approx(25.0)

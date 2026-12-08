@@ -114,6 +114,33 @@ def group_totals(data: pd.DataFrame, known: dict[str, str], period: Period) -> d
     return totals
 
 
+def yearly_monthly_totals(data: pd.DataFrame, year: int, month: int) -> dict[int, list]:
+    """연도별 월 실적 추이: {연도: [1월 … 12월 전체 수익]} (기준연도까지, 오래된 연도부터).
+
+    - 기준연도의 기준월 이후 달, 파일의 첫 데이터보다 앞선 달은 None(선을 그리지 않음).
+    - 그 외 실적이 없는 달은 0.
+    """
+    if data.empty:
+        return {}
+    first = data["일자"].min()
+    first_idx = _month_index(first.year, first.month)
+    sums = {
+        (int(y), int(m)): amount_sum(group["수익"])
+        for (y, m), group in data.groupby([data["일자"].dt.year, data["일자"].dt.month])
+    }
+    result = {}
+    for y in range(first.year, year + 1):
+        row = []
+        for m in range(1, 13):
+            idx = _month_index(y, m)
+            if idx < first_idx or idx > _month_index(year, month):
+                row.append(None)
+            else:
+                row.append(sums.get((y, m), 0))
+        result[y] = row
+    return result
+
+
 def change_rate(previous, current) -> float | None:
     """증감률(%). 비교 대상이 0이면 계산할 수 없으므로 None."""
     if previous == 0:
