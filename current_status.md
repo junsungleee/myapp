@@ -85,7 +85,7 @@
   - 이 PC: Wi-Fi "daishin_4FA", 192.168.2.92, Windows 네트워크 종류 "공용". 실제 실행 파일은 `C:\Python\python.exe`(venv가 넘겨줌)이고 기존 방화벽 규칙(Python, 공용, 모든 포트 허용)이 있어 새 규칙 안 만듦
   - 브라우저는 127.0.0.1로 엶 (0.0.0.0은 IPv4만 받아서 PowerShell에서 localhost(IPv6)가 응답 없음. 브라우저는 IPv4로 자동 전환되어 정상)
   - 로그인 없음 → 같은 네트워크의 누구나 접속 가능. 기관 목록 DB는 모든 접속자가 공유
-  - 미확인: 다른 PC에서 실제 접속(이 PC에서 192.168.2.92 주소로는 응답 확인)
+  - 확인: 2026-12-08 사용자가 다른 PC에서 http://192.168.2.92:8501 접속 성공
 - 1개월치 샘플: `tests/fixtures/make_sample_month.py [연 월]` → `sample_daily_YYYY-MM.xlsx` (2026-11: 77줄, 기관 13곳, 중복 1묶음, 읽지 못한 줄 없음, 검증 통과, 합계 1,066,353,000. 1개월뿐이라 ③ 비교 버튼은 모두 비활성)
 - 테스트: `.\.venv\Scripts\python.exe -m pytest -q`
 - 저장소: https://github.com/junsungleee/myapp (Private), 브랜치 main. 2026-12-08 첫 커밋 f49d943 push
