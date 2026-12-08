@@ -5,11 +5,13 @@ import pytest
 
 from core.compare import (
     KIND_MONTH,
+    KIND_PICK_YEAR,
     KIND_QUARTER,
     KIND_YEAR,
     NO_DATA_TEXT,
     available_kinds,
     change_rate,
+    comparable_years,
     compare,
     periods,
 )
@@ -75,7 +77,9 @@ def test_전분기_대비_손계산():
 
 def test_전년도_데이터_없으면_비교_불가():
     assert compare(DATA, KNOWN, 2026, 5, KIND_YEAR) is None  # 2025년 1~5월 데이터 없음
-    assert available_kinds(DATA, 2026, 5) == {KIND_MONTH: True, KIND_QUARTER: True, KIND_YEAR: False}
+    assert available_kinds(DATA, 2026, 5) == {
+        KIND_MONTH: True, KIND_QUARTER: True, KIND_YEAR: False, KIND_PICK_YEAR: False
+    }
     assert NO_DATA_TEXT == "비교할 이전 기간 데이터가 없습니다"
 
 
@@ -91,6 +95,40 @@ def test_소수_증감액_오차_없음():
     )
     r = compare(data, KNOWN, 2026, 2, KIND_MONTH)
     assert _row(r, "기관")["증감액"] == -0.2
+
+
+MULTI_YEAR = pd.DataFrame(
+    [
+        ("2024-02-10", "국민연금", 100),
+        ("2024-06-10", "국민연금", 999),  # 기준월(5월) 이후 → 비교에서 빠짐
+        ("2023-08-01", "국민연금", 50),  # 2023년은 1~5월 데이터가 없음 → 고를 수 없음
+        ("2025-03-03", "국민연금", 300),
+        ("2026-01-15", "국민연금", 250),
+        ("2026-04-20", "A증권 채권상품", 40),
+    ],
+    columns=["일자", "기관명", "수익"],
+).assign(일자=lambda d: pd.to_datetime(d["일자"]), 채권명="B")
+
+
+def test_연도_선택_가능한_연도():
+    assert comparable_years(MULTI_YEAR, 2026, 5) == [2025, 2024]  # 최근 순, 2023 제외
+    assert available_kinds(MULTI_YEAR, 2026, 5)[KIND_PICK_YEAR] is True
+    assert comparable_years(MULTI_YEAR, 2026, 1) == []  # 1월까지면 어느 해도 데이터 없음
+
+
+def test_연도_선택_비교_손계산():
+    r = compare(MULTI_YEAR, KNOWN, 2026, 5, KIND_PICK_YEAR, target_year=2024)
+    assert r.period_text == "2024년 1~5월 vs 2026년 1~5월"
+    total = r.summary[r.summary["구분"] == "전체"].iloc[0]
+    assert [total["비교 대상"], total["이번"], total["증감액"]] == [100, 290, 190]
+    assert total["증감률(%)"] == pytest.approx(190.0)
+
+
+def test_연도_선택_잘못된_입력():
+    assert compare(MULTI_YEAR, KNOWN, 2026, 5, KIND_PICK_YEAR) is None  # 연도 안 고름
+    assert compare(MULTI_YEAR, KNOWN, 2026, 5, KIND_PICK_YEAR, target_year=2026) is None
+    with pytest.raises(ValueError):
+        periods(KIND_PICK_YEAR, 2026, 5, 2027)
 
 
 def test_증감률():

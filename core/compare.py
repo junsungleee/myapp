@@ -5,6 +5,7 @@
 | 전월 대비 | 기준월 | 직전 월 (1월이면 전년 12월) |
 | 전분기 대비 | 기준월이 속한 분기의 1일~기준월 말 | 직전 분기 전체 |
 | 전년도 대비 | 올해 1월~기준월 | 작년 1월~같은 월 |
+| 연도 선택 비교 | 올해 1월~기준월 | 고른 연도의 1월~같은 월 |
 
 - 진행 중인 분기(기준월이 분기 마지막 달이 아님)는 "(진행 중)"으로 표시한다.
 - 비교 대상 기간에 데이터가 없으면 그 비교는 할 수 없다(버튼 비활성).
@@ -23,7 +24,8 @@ from core.report import amount_sum
 KIND_MONTH = "전월 대비"
 KIND_QUARTER = "전분기 대비"
 KIND_YEAR = "전년도 대비"
-KINDS = [KIND_MONTH, KIND_QUARTER, KIND_YEAR]
+KIND_PICK_YEAR = "연도 선택 비교"
+KINDS = [KIND_MONTH, KIND_QUARTER, KIND_YEAR, KIND_PICK_YEAR]
 
 TOTAL = "전체"
 GROUPS = list(REPORT_ORDER) + [TOTAL]  # 그래프 x축·요약 표 순서
@@ -49,8 +51,16 @@ def _shift_month(year: int, month: int, delta: int) -> tuple[int, int]:
     return idx // 12, idx % 12 + 1
 
 
-def periods(kind: str, year: int, month: int) -> tuple[Period, Period]:
-    """(비교 대상, 이번) 기간."""
+def _year_to_date(target_year: int, month: int) -> Period:
+    return Period((target_year, 1), (target_year, month), f"{target_year}년 1~{month}월")
+
+
+def periods(kind: str, year: int, month: int, target_year: int | None = None) -> tuple[Period, Period]:
+    """(비교 대상, 이번) 기간. 연도 선택 비교는 target_year(비교할 연도)가 필요하다."""
+    if kind == KIND_PICK_YEAR:
+        if target_year is None or target_year >= year:
+            raise ValueError("비교할 연도는 기준연도보다 이전이어야 합니다")
+        return _year_to_date(target_year, month), _year_to_date(year, month)
     if kind == KIND_MONTH:
         py, pm = _shift_month(year, month, -1)
         return (
@@ -68,10 +78,7 @@ def periods(kind: str, year: int, month: int) -> tuple[Period, Period]:
             Period((year, q_start), (year, month), current_label),
         )
     if kind == KIND_YEAR:
-        return (
-            Period((year - 1, 1), (year - 1, month), f"{year - 1}년 1~{month}월"),
-            Period((year, 1), (year, month), f"{year}년 1~{month}월"),
-        )
+        return _year_to_date(year - 1, month), _year_to_date(year, month)
     raise ValueError(f"알 수 없는 비교 종류: {kind}")
 
 
@@ -84,9 +91,17 @@ def has_data(data: pd.DataFrame, period: Period) -> bool:
     return not _in_period(data, period).empty
 
 
+def comparable_years(data: pd.DataFrame, year: int, month: int) -> list[int]:
+    """연도 선택 비교에 쓸 수 있는 연도: 기준연도 이전이면서 1월~기준월에 데이터가 있는 연도 (최근 순)."""
+    years = sorted({int(y) for y in data["일자"].dt.year.unique() if y < year}, reverse=True)
+    return [y for y in years if has_data(data, _year_to_date(y, month))]
+
+
 def available_kinds(data: pd.DataFrame, year: int, month: int) -> dict[str, bool]:
     """비교 종류별로 비교 대상 기간에 데이터가 있는지."""
-    return {kind: has_data(data, periods(kind, year, month)[0]) for kind in KINDS}
+    result = {kind: has_data(data, periods(kind, year, month)[0]) for kind in KINDS if kind != KIND_PICK_YEAR}
+    result[KIND_PICK_YEAR] = bool(comparable_years(data, year, month))
+    return result
 
 
 def group_totals(data: pd.DataFrame, known: dict[str, str], period: Period) -> dict[str, object]:
@@ -118,9 +133,18 @@ class Comparison:
         return f"{self.previous.label} vs {self.current.label}"
 
 
-def compare(data: pd.DataFrame, known: dict[str, str], year: int, month: int, kind: str) -> Comparison | None:
-    """비교 결과. 비교 대상 기간에 데이터가 없으면 None."""
-    previous, current = periods(kind, year, month)
+def compare(
+    data: pd.DataFrame,
+    known: dict[str, str],
+    year: int,
+    month: int,
+    kind: str,
+    target_year: int | None = None,
+) -> Comparison | None:
+    """비교 결과. 비교 대상 기간에 데이터가 없으면(연도 선택 비교는 연도를 고르지 않았으면) None."""
+    if kind == KIND_PICK_YEAR and (target_year is None or target_year >= year):
+        return None
+    previous, current = periods(kind, year, month, target_year)
     if not has_data(data, previous):
         return None
     prev_totals = group_totals(data, known, previous)

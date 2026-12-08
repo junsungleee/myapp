@@ -15,7 +15,7 @@ import config
 import db
 from core.ai_suggest import make_client, suggest_new_institutions
 from core.classify import CATEGORIES, find_new_institutions
-from core.compare import KIND_MONTH, NO_DATA_TEXT, available_kinds, compare
+from core.compare import KIND_MONTH, KIND_PICK_YEAR, NO_DATA_TEXT, available_kinds, comparable_years, compare
 from core.compare import KINDS as COMPARE_KINDS
 from core.compare import TOTAL as COMPARE_TOTAL
 from core.duplicates import apply_exclusions, default_excluded, find_duplicate_groups
@@ -71,6 +71,7 @@ STATE_DEFAULTS = {
     "review_done": False,
     "base_month": None,  # "YYYY-MM"
     "compare_kind": KIND_MONTH,  # ③ 처음에는 [전월 대비]
+    "compare_year": None,  # ③ [연도 선택 비교]에서 고른 연도
 }
 
 
@@ -431,8 +432,12 @@ def render_compare_tab() -> None:
 
     available = available_kinds(data, year, month)
     selected = st.session_state.compare_kind
+    years = comparable_years(data, year, month)
+    # 기준월을 바꿔 고른 연도가 목록에서 빠졌으면 가장 최근 연도로
+    if st.session_state.get("compare_year") not in years:
+        st.session_state.compare_year = years[0] if years else None
 
-    cols = st.columns(len(COMPARE_KINDS) + 2)
+    cols = st.columns([1, 1, 1, 1.2, 1, 0.8], vertical_alignment="center")
     for col, kind in zip(cols, COMPARE_KINDS):
         col.button(
             kind,
@@ -443,11 +448,22 @@ def render_compare_tab() -> None:
             on_click=select_compare_kind,
             args=(kind,),
         )
+    cols[len(COMPARE_KINDS)].selectbox(
+        "비교 연도",
+        years,
+        key="compare_year",
+        format_func=lambda y: f"{y}년",
+        label_visibility="collapsed",
+        disabled=not years,
+        placeholder="비교 연도",
+        on_change=select_compare_kind,  # 연도를 고르면 [연도 선택 비교]로 바뀐다
+        args=(KIND_PICK_YEAR,),
+    )
     for kind in COMPARE_KINDS:
         if not available[kind]:
             st.caption(f"[{kind}] {NO_DATA_TEXT}")
 
-    result = compare(data, known, year, month, selected)
+    result = compare(data, known, year, month, selected, target_year=st.session_state.compare_year)
     if result is None:  # 선택된 비교(처음 전월 대비)의 이전 기간 데이터가 없을 때
         empty_message(NO_DATA_TEXT)
         return
